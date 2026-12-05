@@ -3,18 +3,20 @@
 const byId = (id) => document.getElementById(id);
 const recognitionType = window.SpeechRecognition || window.webkitSpeechRecognition;
 const stageLabels = {consent: 'เริ่มทดสอบ', purpose: 'เลือกเรื่องที่ต้องการ', confirm: 'ยืนยันข้อมูล',
-  finished: 'จบการแจ้งเรื่อง', stopped: 'จบเซสชัน'};
+  finished: 'จบการแจ้งเรื่อง', stopped: 'จบการทดลอง'};
 const caseLabels = {pending: 'รอรับช่วง', accepted: 'กำลังดูแล', closed: 'ปิดเคสแล้ว'};
 const inputLabels = {voice: 'เสียง', keypad: 'ปุ่มกด', text: 'ข้อความ'};
+const useServer = document.documentElement.dataset.transport === 'server';
+const keys = document.querySelectorAll('[data-key]');
 let session;
 let mode = 'voice';
-let scenario;
 let busy = false;
 let listener;
 let queueVersion;
 let queueRequest = 0;
 
 async function api(path, data) {
+  if (!useServer) return window.carecallDemo(path, data);
   const options = data ? {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(data)} : {};
   const response = await fetch(`/api/${path}`, options);
@@ -46,7 +48,13 @@ function stopAudio() {
 }
 
 function syncControls() {
-  document.querySelectorAll('.caller button').forEach((button) => { button.disabled = busy; });
+  document.querySelectorAll('.caller button, [data-scenario]').forEach((button) => { button.disabled = busy; });
+  const activeOptions = mode === 'voice' ? (session?.options || []) : [];
+  keys.forEach((button) => {
+    const key = button.dataset.key;
+    button.disabled = busy || (key === '9' ? !activeOptions.length :
+      !activeOptions.some((option) => option.key === key));
+  });
   byId('mic').disabled = busy || Boolean(listener) || !recognitionType;
   byId('speak').disabled = busy || !window.speechSynthesis;
 }
@@ -54,10 +62,16 @@ function syncControls() {
 function render(focus = false) {
   byId('start-screen').hidden = Boolean(session);
   byId('session-screen').hidden = !session;
+  byId('idle-actions').hidden = Boolean(session);
+  byId('active-actions').hidden = !session;
+  byId('keypad').hidden = Boolean(session) && (mode === 'text' || session.options.length === 0);
   const stage = session?.stage;
-  const stateText = session ? stageLabels[stage] : 'พร้อมทดลอง';
+  const stateText = session ? stageLabels[stage] : 'พร้อมโทร';
   byId('caller-status').replaceChildren(element('span', ''), document.createTextNode(stateText));
-  if (!session) return;
+  if (!session) {
+    byId('mode-controls').hidden = true;
+    return;
+  }
 
   const active = session.options.length > 0;
   byId('mode-controls').hidden = !active;
@@ -65,14 +79,14 @@ function render(focus = false) {
   byId('unclear').hidden = !active || stage === 'consent';
   byId('use-text').setAttribute('aria-pressed', String(mode === 'text'));
   byId('use-voice').setAttribute('aria-pressed', String(mode === 'voice'));
-  byId('session-step').textContent = active && mode === 'voice' ? 'จำลองสายโทรศัพท์' : stateText;
+  byId('session-step').textContent = stateText;
   byId('prompt').textContent = session.prompt;
   status('notice', session.notice);
   status('case-number', session.case_id ? `หมายเลขเคส ${session.case_id}` : '');
   status('voice-message', active && mode === 'voice' ? (
     recognitionType ? 'ไมค์ใช้บริการถอดเสียงของเบราว์เซอร์ กรุณาพูดเฉพาะคำตอบของเคสสมมติ' :
       'เบราว์เซอร์นี้ไม่มีระบบถอดเสียง ใช้ปุ่มกดหรือข้อความได้') : '');
-  byId('restart').textContent = active ? 'ยุติเซสชัน' : 'เริ่มการทดสอบใหม่';
+  byId('restart').textContent = active ? 'วางสาย' : 'กลับไปหน้าโทร';
 
   const choices = session.options.map((option) => {
     const button = element('button', '', 'answer');
@@ -107,10 +121,10 @@ function send(kind, value = '') {
   return api('answer', {id: session.id, revision: session.revision, kind, value});
 }
 
-async function start(selectedMode, selectedScenario) {
+async function start(selectedMode, scenario) {
   await runCaller(async () => {
+    if (session?.options.length) await send('cancel');
     mode = selectedMode;
-    scenario = selectedScenario;
     session = await api('session', {mode});
     render(true);
     if (scenario) {
@@ -145,6 +159,7 @@ function speak() {
   const thaiVoice = synth.getVoices().find((voice) => voice.lang.toLowerCase().startsWith('th'));
   if (!thaiVoice) {
     status('voice-message', 'ยังไม่พบเสียงภาษาไทยในเบราว์เซอร์หรือระบบปฏิบัติการ อ่านคำถามบนหน้าจอได้');
+    byId('prompt').focus();
     return;
   }
   const choices = session.options.map((option) => `กด ${option.key} ${option.label}`).join(' ');
@@ -206,8 +221,11 @@ function seconds(value) {
 function renderCase(item) {
   const li = element('li', '', 'case');
   li.dataset.route = item.route;
+  li.dataset.status = item.status;
   const header = element('div', '', 'case-row');
-  header.append(element('h3', `${item.id} · ${item.topic}`), element('span', caseLabels[item.status], 'case-status'));
+  const title = element('div', '', 'case-head');
+  title.append(element('span', item.id, 'case-id'), element('h3', item.topic));
+  header.append(title, element('span', caseLabels[item.status], 'case-status'));
   const used = item.modes.map((input) => inputLabels[input]).join(' → ');
   const summary = [item.route_label, used, `รับเรื่อง ${seconds(item.duration)}`];
   if (item.corrections) summary.push(`แก้ไข ${item.corrections} ครั้ง`);
@@ -266,6 +284,17 @@ for (const button of document.querySelectorAll('[data-scenario]')) {
   const name = button.dataset.scenario;
   button.addEventListener('click', () => start(name === 'normal' ? 'text' : 'voice', name));
 }
+for (const button of keys) {
+  const key = button.dataset.key;
+  button.addEventListener('click', () => {
+    if (key === '9') {
+      if (window.speechSynthesis) speak();
+      else byId('prompt').focus();
+    } else {
+      answer('keypad', key);
+    }
+  });
+}
 byId('use-voice').addEventListener('click', () => changeMode('voice'));
 byId('use-text').addEventListener('click', () => changeMode('text'));
 byId('speak').addEventListener('click', speak);
@@ -276,8 +305,10 @@ byId('restart').addEventListener('click', () => runCaller(async () => {
   if (session?.options.length) await send('cancel');
   session = null;
   render();
-  byId('start-screen').querySelector('button').focus();
+  document.querySelector('[data-start="voice"]').focus();
 }));
 
+render();
+syncControls();
 refreshQueue();
 window.setInterval(refreshQueue, 2500);

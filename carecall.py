@@ -271,8 +271,12 @@ class CareCall:
 
 STATIC = {
     '/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+    '/demo.js': ('demo.js', 'text/javascript'),
     '/styles.css': ('styles.css', 'text/css'),
+    '/dispatch.html': ('dispatch.html', 'text/html'), '/dispatch.js': ('dispatch.js', 'text/javascript'),
+    '/dispatch-core.js': ('dispatch-core.js', 'text/javascript'), '/dispatch.css': ('dispatch.css', 'text/css'),
 }
+AUDIO_TYPES = {'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav', 'audio/wave'}
 
 
 class DemoHandler(BaseHTTPRequestHandler):
@@ -281,7 +285,9 @@ class DemoHandler(BaseHTTPRequestHandler):
 
     def respond(self, status, body, content_type):
         self.send_response(status)
-        self.send_header('Content-Type', f'{content_type}; charset=utf-8')
+        if content_type.startswith(('text/', 'application/')):
+            content_type += '; charset=utf-8'
+        self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -292,14 +298,17 @@ class DemoHandler(BaseHTTPRequestHandler):
     def json(self, status, value):
         self.respond(status, json.dumps(value, ensure_ascii=False).encode(), 'application/json')
 
-    def read_body(self, max_bytes):
+    def read_binary(self, max_bytes):
         try:
             length = int(self.headers.get('Content-Length', '0'))
         except ValueError as error:
             raise RequestError(400, 'ขนาดคำขอไม่ถูกต้อง') from error
         if not 0 < length <= max_bytes:
             raise RequestError(400, 'ขนาดคำขอไม่ถูกต้อง')
-        return self.rfile.read(length).decode('utf-8')
+        return self.rfile.read(length)
+
+    def read_body(self, max_bytes):
+        return self.read_binary(max_bytes).decode('utf-8')
 
     def local_request(self):
         port = self.server.server_port
@@ -314,15 +323,26 @@ class DemoHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == '/api/queue':
             return self.json(200, self.server.app.queue())
+        if path == '/api/dispatch-capabilities':
+            return self.json(200, {'local_transcription': getattr(self.server, 'transcriber', None) is not None})
+        if re.fullmatch(r'/dispatch-audio/[a-z]+\.wav', path):
+            audio = WEB / path.lstrip('/')
+            if audio.is_file():
+                return self.respond(200, audio.read_bytes(), 'audio/wav')
         if path in STATIC:
             name, content_type = STATIC[path]
-            return self.respond(200, (WEB / name).read_bytes(), content_type)
+            body = (WEB / name).read_bytes()
+            if content_type == 'text/html':
+                body = body.replace(b'data-transport="browser"', b'data-transport="server"', 1)
+            return self.respond(200, body, content_type)
         self.json(404, {'error': 'ไม่พบหน้าที่ขอ'})
 
     def do_POST(self):
         if not self.local_request():
             return self.json(403, {'error': 'เปิดเดโมผ่าน localhost เท่านั้น'})
         try:
+            if self.path == '/api/dispatch-transcribe':
+                return self.transcribe()
             if self.headers.get_content_type() != 'application/json':
                 raise RequestError(415, 'รองรับเฉพาะคำขอ JSON')
             data = json.loads(self.read_body(4096))
@@ -341,6 +361,19 @@ class DemoHandler(BaseHTTPRequestHandler):
             self.json(400, {'error': 'คำขอไม่ถูกต้อง'})
         except RequestError as error:
             self.json(error.status, {'error': str(error)})
+
+    def transcribe(self):
+        engine = getattr(self.server, 'transcriber', None)
+        if engine is None:
+            raise RequestError(503, 'ยังไม่ได้เปิดตัวถอดเสียงในเครื่อง')
+        if self.headers.get_content_type() not in AUDIO_TYPES:
+            raise RequestError(415, 'ไม่รองรับชนิดไฟล์เสียงนี้')
+        audio = self.read_binary(1_500_000)
+        try:
+            transcript = engine.transcribe(audio, stage=self.headers.get('X-CareCall-Turn', ''))
+        except (ValueError, RuntimeError, OSError) as error:
+            raise RequestError(422, 'อ่านเสียงชุดนี้ไม่ได้ ลองพูดใหม่หรือพิมพ์ตอบ') from error
+        self.json(200, {'text': transcript})
 
 
 def make_server(port, app, handler=DemoHandler):
@@ -445,10 +478,18 @@ def create_phone_server(port, app):
 def main():
     parser = argparse.ArgumentParser(description='CareCall local prototype. Use synthetic cases only.')
     parser.add_argument('--port', type=int, default=8765, help='local demo port (default: 8765)')
+    parser.add_argument('--whisper-model', type=Path, help='path to an optional downloaded Whisper model for local Thai speech')
     parser.add_argument('--phone-port', type=int, help='optional loopback port for Twilio Voice. Use a test number '
                         'and forward only /voice/start and /voice/answer over HTTPS to this listener')
     args = parser.parse_args()
     app = CareCall()
+    transcriber = None
+    if args.whisper_model:
+        from dispatch_voice import LocalTranscriber
+        try:
+            transcriber = LocalTranscriber(args.whisper_model)
+        except (ImportError, ValueError, RuntimeError) as error:
+            parser.error(str(error))
     phone = None
     if args.phone_port is not None:
         try:
@@ -456,6 +497,7 @@ def main():
         except (ImportError, ValueError) as error:
             parser.error(str(error))
     with make_server(args.port, app) as demo:
+        demo.transcriber = transcriber
         if phone:
             threading.Thread(target=phone.serve_forever, daemon=True).start()
             print(f'Voice webhook listener: 127.0.0.1:{phone.server_port}', flush=True)

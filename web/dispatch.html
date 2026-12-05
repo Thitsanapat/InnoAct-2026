@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="th" data-transport="browser">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5ed">
+  <title>CareCall AI | เดโมโทรศัพท์กดปุ่ม 2G</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./dispatch.css">
+  <script defer src="./dispatch-core.js"></script>
+  <script defer src="./dispatch.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="frame header-inner">
+      <a class="brand" href="./" aria-label="CareCall AI หน้าหลัก"><span class="brand-mark" aria-hidden="true"><i></i></span><span>CareCall<span class="brand-ai"> AI</span></span></a>
+      <nav aria-label="เมนูหลัก"><a href="./">เดโมปุ่มกดและคิว</a></nav>
+      <span class="header-tag"><i aria-hidden="true"></i> โหมดสาธิต</span>
+    </div>
+  </header>
+  <main class="frame dispatch-main">
+    <section class="intro">
+      <div>
+        <p class="intro-label">เดโมสายรับแจ้งเหตุผ่านโทรศัพท์กดปุ่ม</p>
+        <h1>เล่าได้เลย <span>เกิดอะไรขึ้น</span></h1>
+        <p class="intro-copy">เริ่มสายครั้งเดียว แล้วพูดตอบได้เหมือนคุยโทรศัพท์</p>
+      </div>
+      <aside class="safety-note"><span class="safety-icon" aria-hidden="true">!</span><div><strong>ซ้อมด้วยเหตุสมมติ</strong><span>เหตุจริงให้ติดต่อสายด่วนโดยตรง <a href="#directory">ดูหมายเลข</a></span></div></aside>
+    </section>
+    <section class="dispatch-grid" aria-label="หน้าจอสายจำลอง">
+      <article class="caller dispatch-caller" aria-labelledby="call-title">
+        <div class="panel-heading caller-heading"><div><h2 id="call-title">โทรศัพท์ 2G จำลอง</h2><p>กดเบอร์ทดลอง 100 แล้วกดโทร</p></div><p class="pill caller-status"><span></span><strong id="stage-label">พร้อมโทร</strong></p></div>
+        <div class="retro-body">
+          <div class="retro-speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="dispatch-screen">
+            <div class="lcd-bar" aria-hidden="true"><span class="signal"><i></i><i></i><i></i><i></i></span><span>CARECALL · 2G</span><span class="battery"></span></div>
+            <div id="dial-display">
+              <p>หมายเลขทดลอง</p>
+              <p id="dialed-number" aria-live="polite" aria-label="หมายเลขทดลอง 100">100</p>
+              <p id="dial-hint">กดเลข หรือกดปุ่มโทรได้เลย</p>
+            </div>
+            <div id="in-call-display" hidden>
+              <p id="activity" class="call-activity" role="status">ยังไม่ได้โทร</p>
+              <div class="prompt-window" aria-live="polite"><h3 id="call-prompt" tabindex="-1">โทรเข้ามาเล่าเหตุได้เลย</h3><p id="call-notice">ระบบจะฟังเองหลังพูดจบ</p></div>
+              <div class="heard-slot"><p id="heard" hidden></p></div>
+            </div>
+          </div>
+          <div class="main-controls" aria-label="ปุ่มโทรและวางสาย">
+            <button type="button" id="call-start" class="retro-call"><span class="receiver" aria-hidden="true"></span> โทร</button>
+            <button type="button" id="dial-clear" class="retro-center" aria-label="ลบเลขตัวท้าย">ลบ</button>
+            <button type="button" id="listen-again" class="retro-center" hidden>ฟังซ้ำ</button>
+            <button type="button" id="call-end" class="retro-end" disabled><span class="receiver" aria-hidden="true"></span> วางสาย</button>
+          </div>
+          <div class="retro-keypad" role="group" aria-label="แป้นกดหมายเลขโทรศัพท์">
+            <button type="button" data-dial="1" aria-label="กดเลข 1"><strong>1</strong><small>&nbsp;</small></button>
+            <button type="button" data-dial="2" aria-label="กดเลข 2"><strong>2</strong><small>ABC</small></button>
+            <button type="button" data-dial="3" aria-label="กดเลข 3"><strong>3</strong><small>DEF</small></button>
+            <button type="button" data-dial="4" aria-label="กดเลข 4"><strong>4</strong><small>GHI</small></button>
+            <button type="button" data-dial="5" aria-label="กดเลข 5"><strong>5</strong><small>JKL</small></button>
+            <button type="button" data-dial="6" aria-label="กดเลข 6"><strong>6</strong><small>MNO</small></button>
+            <button type="button" data-dial="7" aria-label="กดเลข 7"><strong>7</strong><small>PQRS</small></button>
+            <button type="button" data-dial="8" aria-label="กดเลข 8"><strong>8</strong><small>TUV</small></button>
+            <button type="button" data-dial="9" aria-label="กดเลข 9"><strong>9</strong><small>WXYZ</small></button>
+            <button type="button" data-dial="*" aria-label="กดดอกจัน"><strong>*</strong><small>&nbsp;</small></button>
+            <button type="button" data-dial="0" aria-label="กดเลข 0"><strong>0</strong><small>+</small></button>
+            <button type="button" data-dial="#" aria-label="กดสี่เหลี่ยม"><strong>#</strong><small>&nbsp;</small></button>
+          </div>
+        </div>
+        <div class="dispatch-controls">
+          <div class="status-slot"><p id="dispatch-error" class="warning" role="status" hidden></p></div>
+          <div class="manual-slot">
+            <details id="manual-controls" hidden>
+              <summary>ปุ่มกดและข้อความสำรอง</summary>
+              <div id="call-options"></div>
+              <form id="text-form">
+                <label for="typed-answer">พิมพ์แทนการพูด</label>
+                <div class="text-row"><input id="typed-answer" maxlength="180" autocomplete="off" placeholder="ใช้ข้อมูลสมมติเท่านั้น"><button type="submit">ส่ง</button></div>
+              </form>
+            </details>
+          </div>
+        </div>
+      </article>
+      <div class="desk-stack">
+        <section class="panel route-panel" aria-labelledby="destination-title">
+          <div class="panel-heading"><div><h2 id="destination-title">ปลายทาง</h2><p>ดูสถานะการส่งสายและข้อมูลที่จะส่งต่อ</p></div><span class="desk-icon" aria-hidden="true"><i></i></span></div>
+          <div id="route-summary" aria-live="polite"><p class="route-empty">ปลายทางจะแสดงหลังรับฟังเหตุ</p></div>
+          <dl class="call-details"><div><dt>จุดเกิดเหตุ</dt><dd id="location-detail">ยังไม่มีจุดสังเกต</dd></div><div><dt>แหล่งข้อมูลพิกัด</dt><dd>ผู้โทรบอกจุดสังเกตในเดโม</dd></div></dl>
+        </section>
+        <section class="panel" id="directory" aria-labelledby="directory-title">
+          <div class="panel-heading"><div><h2 id="directory-title">ตัวอย่างปลายทาง</h2><p>สายจริงและหน่วยงานที่ใช้เป็นฉากในเดโม</p></div></div>
+          <ul class="directory-list">
+            <li><span>การแพทย์ฉุกเฉิน</span><strong>1669</strong></li>
+            <li><span>เหตุด่วนเหตุร้าย</span><strong>191</strong></li>
+            <li><span>รับแจ้งเหตุเพลิงไหม้ กทม.</span><strong>199</strong></li>
+            <li><span>ศูนย์ช่วยเหลือสังคม</span><strong>1300</strong></li>
+          </ul>
+        </section>
+      </div>
+    </section>
+    <section class="panel example-panel" aria-labelledby="examples-title">
+      <div class="panel-heading"><div><h2 id="examples-title">เคสตัวอย่าง</h2><p>กดลองเคส หรือใช้ประโยคตัวอย่างพูดใส่ไมค์</p></div></div>
+      <div id="dispatch-examples" class="example-grid"></div>
+    </section>
+    <footer><span>CareCall AI</span><span>สายและการรับช่วงเป็นการจำลอง</span></footer>
+  </main>
+</body>
+</html>
