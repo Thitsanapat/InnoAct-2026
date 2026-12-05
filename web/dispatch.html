@@ -6,10 +6,11 @@
   <meta name="theme-color" content="#f5f5ed">
   <title>CareCall AI | เดโมโทรศัพท์กดปุ่ม 2G</title>
   <link rel="stylesheet" href="./styles.css">
-  <link rel="stylesheet" href="./dispatch.css?v=2">
+  <link rel="stylesheet" href="./dispatch.css?v=3">
   <script defer src="./dispatch-model.js"></script>
-  <script defer src="./dispatch-core.js?v=3"></script>
-  <script defer src="./dispatch.js?v=2"></script>
+  <script defer src="./dispatch-core.js?v=4"></script>
+  <script defer src="./dispatch-access.js"></script>
+  <script defer src="./dispatch.js?v=3"></script>
 </head>
 <body>
   <header class="site-header">
@@ -24,17 +25,27 @@
       <div>
         <p class="intro-label">เดโมสายรับแจ้งเหตุผ่านโทรศัพท์กดปุ่ม</p>
         <h1>เล่าได้เลย <span>เกิดอะไรขึ้น</span></h1>
-        <p class="intro-copy">เริ่มสายครั้งเดียว แล้วพูดตอบได้เหมือนคุยโทรศัพท์</p>
+        <p class="intro-copy">เริ่มสายด้วยเสียง หรือเลือกข้อความและล่ามภาษามือจำลอง</p>
       </div>
       <aside class="safety-note"><span class="safety-icon" aria-hidden="true">!</span><div><strong>ซ้อมด้วยเหตุสมมติ</strong><span>เหตุจริงให้ติดต่อสายด่วนโดยตรง <a href="#directory">ดูหมายเลข</a></span></div></aside>
     </section>
+    <section class="channel-picker" aria-labelledby="channel-heading">
+      <h2 id="channel-heading">เลือกช่องทาง</h2>
+      <div class="channel-buttons" role="group" aria-labelledby="channel-heading">
+        <button type="button" data-channel="voice" aria-pressed="true">โทรและกดปุ่ม</button>
+        <button type="button" data-channel="sms" aria-pressed="false">SMS</button>
+        <button type="button" data-channel="tty" aria-pressed="false">TTY ข้อความสด</button>
+        <button type="button" data-channel="vrs" aria-pressed="false">VRS ล่ามภาษามือ</button>
+      </div>
+      <p id="channel-description" role="status">ฟังคำถามแล้วพูดตอบ หรือใช้แป้นกดเลขระหว่างสาย</p>
+    </section>
     <section class="dispatch-grid" aria-label="หน้าจอสายจำลอง">
       <article class="caller dispatch-caller" aria-labelledby="call-title">
-        <div class="panel-heading caller-heading"><div><h2 id="call-title">โทรศัพท์ 2G จำลอง</h2><p>กดเบอร์ทดลอง 100 แล้วกดโทร</p></div><p class="pill caller-status"><span></span><strong id="stage-label">พร้อมโทร</strong></p></div>
+        <div class="panel-heading caller-heading"><div><h2 id="call-title">โทรศัพท์ 2G จำลอง</h2><p id="channel-start-hint">กดเบอร์ทดลอง 100 แล้วกดโทร</p></div><p class="pill caller-status"><span></span><strong id="stage-label">พร้อมโทร</strong></p></div>
         <div class="retro-body">
           <div class="retro-speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
           <div class="dispatch-screen">
-            <div class="lcd-bar" aria-hidden="true"><span class="signal"><i></i><i></i><i></i><i></i></span><span>CARECALL · 2G</span><span class="battery"></span></div>
+            <div class="lcd-bar" aria-hidden="true"><span class="signal"><i></i><i></i><i></i><i></i></span><span id="lcd-channel">CARECALL · 2G</span><span class="battery"></span></div>
             <div id="dial-display">
               <p>หมายเลขทดลอง</p>
               <p id="dialed-number" aria-live="polite" aria-label="หมายเลขทดลอง 100">100</p>
@@ -47,10 +58,10 @@
             </div>
           </div>
           <div class="main-controls" aria-label="ปุ่มโทรและวางสาย">
-            <button type="button" id="call-start" class="retro-call"><span class="receiver" aria-hidden="true"></span> โทร</button>
+            <button type="button" id="call-start" class="retro-call"><span class="receiver" aria-hidden="true"></span> <span id="call-start-label">โทร</span></button>
             <button type="button" id="dial-clear" class="retro-center" aria-label="ลบเลขตัวท้าย">ลบ</button>
             <button type="button" id="listen-again" class="retro-center" hidden>ฟังซ้ำ</button>
-            <button type="button" id="call-end" class="retro-end" disabled><span class="receiver" aria-hidden="true"></span> วางสาย</button>
+            <button type="button" id="call-end" class="retro-end" disabled><span class="receiver" aria-hidden="true"></span> <span id="call-end-label">วางสาย</span></button>
           </div>
           <div class="retro-keypad" role="group" aria-label="แป้นกดหมายเลขโทรศัพท์">
             <button type="button" data-dial="1" aria-label="กดเลข 1"><strong>1</strong><small>&nbsp;</small></button>
@@ -72,20 +83,35 @@
           <div class="manual-slot">
             <details id="manual-controls" hidden>
               <summary>ปุ่มกดและข้อความสำรอง</summary>
-              <div id="call-options"></div>
-              <form id="text-form">
-                <label for="typed-answer">พิมพ์แทนการพูด</label>
-                <div class="text-row"><input id="typed-answer" maxlength="180" autocomplete="off" placeholder="ใช้ข้อมูลสมมติเท่านั้น"><button type="submit">ส่ง</button></div>
-              </form>
+              <div id="answer-controls">
+                <div id="call-options"></div>
+                <form id="text-form">
+                  <label id="answer-label" for="typed-answer">พิมพ์แทนการพูด</label>
+                  <div class="text-row"><input id="typed-answer" maxlength="180" autocomplete="off" placeholder="ใช้ข้อมูลสมมติเท่านั้น"><button type="submit" id="send-answer">ส่ง</button></div>
+                </form>
+              </div>
             </details>
           </div>
         </div>
       </article>
       <div class="desk-stack">
+        <section class="panel channel-inbox" id="channel-inbox" aria-labelledby="inbox-title" hidden>
+          <div class="panel-heading"><div><h2 id="inbox-title">ข้อความ</h2><p id="inbox-status" role="status"></p></div></div>
+          <div id="relay-panel" class="relay-panel" hidden>
+            <div class="relay-buttons">
+              <button type="button" class="dispatch-choice" id="relay-accept">รับสายในบทล่าม</button>
+              <button type="button" class="dispatch-choice" id="relay-camera" aria-pressed="false">เปิดกล้องตัวอย่าง</button>
+            </div>
+            <p id="relay-status" role="status">กล้องปิดอยู่</p>
+            <video id="relay-preview" autoplay muted playsinline aria-label="ภาพตัวอย่างจากกล้องของคุณ" hidden></video>
+          </div>
+          <ol id="inbox-thread" class="inbox-thread" role="log" aria-label="บทสนทนา" aria-live="polite"></ol>
+          <div id="inbox-actions" hidden></div>
+        </section>
         <section class="panel route-panel" aria-labelledby="destination-title">
           <div class="panel-heading"><div><h2 id="destination-title">ปลายทาง</h2><p>ดูสถานะการส่งสายและข้อมูลที่จะส่งต่อ</p></div><span class="desk-icon" aria-hidden="true"><i></i></span></div>
           <div id="route-summary" aria-live="polite"><p class="route-empty">ปลายทางจะแสดงหลังรับฟังเหตุ</p></div>
-          <dl class="call-details"><div><dt>จุดเกิดเหตุ</dt><dd id="location-detail">ยังไม่มีจุดสังเกต</dd></div><div><dt>แหล่งข้อมูลพิกัด</dt><dd>ผู้โทรบอกจุดสังเกตในเดโม</dd></div></dl>
+          <dl class="call-details"><div><dt>ข้อมูลรับแจ้ง</dt><dd id="case-detail">ยังไม่มีข้อมูล</dd></div><div><dt>จุดเกิดเหตุ</dt><dd id="location-detail">ยังไม่มีจุดสังเกต</dd></div></dl>
           <div class="semantic-control">
             <button type="button" class="dispatch-choice" id="load-semantics">เปิดโมเดลอ่านความหมาย</button>
             <p id="semantic-status" role="status">โหลดครั้งแรกประมาณ 150 MB · รันในเครื่อง</p>
@@ -105,6 +131,10 @@
     <section class="panel example-panel" aria-labelledby="examples-title">
       <div class="panel-heading"><div><h2 id="examples-title">เคสตัวอย่าง</h2><p>กดลองเคส หรือใช้ประโยคตัวอย่างพูดใส่ไมค์</p></div></div>
       <div id="dispatch-examples" class="example-grid"></div>
+    </section>
+    <section class="panel example-panel" aria-labelledby="practice-title">
+      <div class="panel-heading"><div><h2 id="practice-title">ลองขั้นตอนดูแลสุขภาพ</h2><p>ระดับและขั้นตอนในแต่ละฉากกำหนดไว้เพื่อสาธิต</p></div></div>
+      <div id="practice-examples" class="example-grid"></div>
     </section>
     <footer><span>CareCall AI</span><span>สายและการรับช่วงเป็นการจำลอง</span></footer>
   </main>

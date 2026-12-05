@@ -1,7 +1,8 @@
 'use strict';
 
 const find = (id) => document.getElementById(id);
-const {destinations, analyze, confirmation, clarificationFor, resolveFireAnswer, semanticDecision, dialChoices, examples} = globalThis.dispatchCore;
+const {destinations, analyze, confirmation, clarificationFor, resolveFireAnswer, semanticDecision, dialChoices, examples, practiceCases} = globalThis.dispatchCore;
+const access = globalThis.dispatchAccess;
 const useServer = document.documentElement.dataset.transport === 'server';
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const AudioContextType = window.AudioContext || window.webkitAudioContext;
@@ -9,7 +10,7 @@ const player = new Audio();
 const demoNumber = '100';
 const keypad = document.querySelectorAll('[data-dial]');
 const digitRows = ['123', '456', '789', '*0#'];
-const state = {stage: 'idle', route: null, source: null, question: null, landmark: '', heard: '', turn: 0, unclear: 0};
+const state = {stage: 'idle', channel: 'voice', practice: null, route: null, source: null, question: null, landmark: '', report: '', heard: '', turn: 0, unclear: 0};
 const canRecord = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && AudioContextType);
 const hasLocalMic = useServer && canRecord
   ? fetch('/api/dispatch-capabilities').then((response) => response.json())
@@ -32,9 +33,11 @@ let semanticWorker;
 let semanticReady = false;
 let semanticId = 0;
 let semanticPending;
+let relaySelection;
 
 const copy = {
   idle: ['พร้อมโทร', 'โทรเข้ามาเล่าเหตุได้เลย', 'กดเริ่มสาย จากนั้นรอคำถามแล้วพูดตอบ'],
+  relay: ['รอล่ามจำลอง', 'ให้ผู้ร่วมทดลองกดรับสายในบทล่ามภาษามือ', 'ใช้กล้องตัวอย่างหรือเล่นบทล่ามด้วยข้อความได้'],
   open: ['รอฟังเหตุ', 'เล่าได้เลยค่ะ เกิดอะไรขึ้น', 'บอกสั้น ๆ ว่าเกิดอะไรขึ้น ใช้เหตุสมมติเท่านั้น'],
   clarify: ['ขอถามเพิ่ม', '', 'พูดหรือพิมพ์ตอบ หรือกด 0 ให้เจ้าหน้าที่ช่วย'],
   review: ['ยืนยันปลายทาง', '', 'พูดว่า “ใช่” เพื่อไปต่อ หรือ “ไม่ใช่” เพื่อเล่าใหม่'],
@@ -46,6 +49,24 @@ const questions = {
   fire: ['clarifyfire', 'ตอนนี้ยังเห็นไฟหรือควันอยู่ไหมคะ ตอบว่าเห็น ไม่เห็น หรือไม่แน่ใจก็ได้ค่ะ'],
   details: ['clarifydetails', 'ค่อย ๆ เล่าได้ค่ะ ตอนนี้เกิดอะไรขึ้น และอยากให้ช่วยเรื่องอะไรคะ']
 };
+const textCopy = {
+  idle: ['พร้อมเริ่ม', '', ''],
+  open: ['รอข้อความ', 'พิมพ์ได้เลยค่ะ เกิดอะไรขึ้น', 'ใช้เหตุสมมติ หรือเลือกเรื่องด้วยแป้นกด'],
+  clarify: ['ขอข้อมูลเพิ่ม', '', 'พิมพ์ตอบ หรือกด 0 ให้เจ้าหน้าที่ช่วย'],
+  review: ['ยืนยันปลายทาง', '', 'พิมพ์ “ใช่” หรือ “ไม่ใช่” หรือใช้แป้นกด'],
+  location: ['จุดเกิดเหตุ', 'เหตุอยู่ใกล้จุดสังเกตอะไรคะ', 'พิมพ์จุดสังเกตสมมติ หรือพิมพ์ “ไม่ทราบ”'],
+  handoff: ['กำลังส่งเรื่อง', 'ส่งข้อมูลให้ปลายทางจำลองแล้ว', 'รอการตอบรับ'],
+  connected: ['รับเรื่องแล้ว', 'เจ้าหน้าที่จำลองรับเรื่องแล้วค่ะ', 'กดจบเรื่องเมื่ออ่านคำตอบแล้ว']
+};
+const keypadTopics = {'1': 'การแพทย์', '2': 'เหตุด่วน', '3': 'ไฟไหม้', '4': 'ปัญหาสังคม', '0': 'ขอคนช่วย'};
+
+function silent() {
+  return state.channel !== 'voice';
+}
+
+function destination() {
+  return state.practice || destinations[state.route];
+}
 
 function interactive() {
   return ['open', 'clarify', 'review', 'location'].includes(state.stage);
@@ -158,7 +179,7 @@ function updateDialpad() {
   find('in-call-display').hidden = idle;
   find('dialed-number').textContent = dialed || demoNumber;
   find('dialed-number').setAttribute('aria-label', 'หมายเลข ' + (dialed || demoNumber));
-  find('dial-hint').textContent = connecting ? 'กำลังโทรเข้า CareCall…' : 'กดเลข หรือกดปุ่มโทรได้เลย';
+  find('dial-hint').textContent = silent() ? 'ปลายทางข้อความทดลอง' : connecting ? 'กำลังโทรเข้า CareCall…' : 'กดเลข หรือกดปุ่มโทรได้เลย';
   find('call-start').disabled = !idle || connecting;
   find('call-end').disabled = idle && !connecting;
   find('dial-clear').hidden = !idle;
@@ -177,26 +198,29 @@ function keypress(digit) {
   if (connecting) return;
   const row = digitRows.findIndex((keys) => keys.includes(digit));
   if (row < 0) return;
+  if (state.stage === 'idle' && (!/\d/.test(digit) || dialed.length >= 8)) return;
+  if (!silent()) playTones([[697, 770, 852, 941][row], [1209, 1336, 1477][digitRows[row].indexOf(digit)]], 0.095, 0.022);
   if (state.stage === 'idle') {
-    if (!/\d/.test(digit) || dialed.length >= 8) return;
-    playTones([[697, 770, 852, 941][row], [1209, 1336, 1477][digitRows[row].indexOf(digit)]], 0.095, 0.022);
     dialed += digit;
     message();
     updateDialpad();
   } else if (digit === '9' && interactive()) {
     replay();
   } else if (state.stage === 'open' && dialChoices[digit]) {
+    state.report = 'เลือก ' + keypadTopics[digit] + ' ด้วยแป้นกด';
+    access.append(state.report, true);
     selectRoute(dialChoices[digit]);
   } else if (state.stage === 'clarify') {
-    if (digit === '0') selectRoute('human', 'guard');
+    if (digit === '0') { access.append('ขอคนช่วย', true); selectRoute('human', 'guard'); }
     else if (state.question.kind === 'fire' && (digit === '1' || digit === '2')) {
       receive(digit === '1' ? 'เห็น' : 'ไม่เห็นไฟหรือควัน');
     }
   } else if (state.stage === 'review') {
-    if (digit === '1') go('location');
-    else if (digit === '2') reopen();
-    else if (digit === '0') selectRoute('human');
+    if (digit === '1') { access.append('ใช่ ไปต่อ', true); go('location'); }
+    else if (digit === '2') { access.append('ขอเล่าใหม่', true); reopen(); }
+    else if (digit === '0') { access.append('ขอคนช่วย', true); selectRoute('human'); }
   } else if (state.stage === 'location' && digit === '2') {
+    access.append('ไม่ทราบจุดสังเกต', true);
     transfer('');
   }
 }
@@ -247,8 +271,17 @@ function playStage(delay = 0) {
       activity(state.stage === 'connected' ? 'จบการสนทนา' : 'รอคำตอบ');
     }
   };
+  if (silent()) {
+    access.append(find('call-prompt').textContent);
+    if (state.stage === 'handoff') {
+      timer = setTimeout(done, 450);
+    } else {
+      activity(state.stage === 'connected' ? 'จบการสนทนา' : state.stage === 'relay' ? 'รอล่าม' : 'รอคำตอบ');
+    }
+    return;
+  }
   if (state.stage === 'review') {
-    say(state.route, find('call-prompt').textContent, done, delay);
+    say(state.practice?.clip || state.route, find('call-prompt').textContent, done, delay);
   } else if (state.stage === 'clarify') {
     const [clip, prompt] = questions[state.question.kind];
     say(clip, prompt, done, delay);
@@ -275,7 +308,7 @@ function displayRoute() {
     label.textContent = 'ปลายทางจะแสดงเมื่อเข้าใจเหตุแล้ว';
     summary.append(label);
   } else {
-    const {name, number} = destinations[state.route];
+    const {name, number} = destination();
     const heading = document.createElement('p');
     heading.className = 'route-name';
     heading.textContent = number ? name + ' · ' + number : name;
@@ -284,44 +317,55 @@ function displayRoute() {
       handoff: 'กำลังส่งสายไปปลายทางทดสอบ', connected: 'ปลายทางทดสอบรับสายแล้ว'}[state.stage];
     const source = document.createElement('p');
     source.className = 'route-state';
+    if (state.practice) source.dataset.practice = state.practice.clip;
     source.textContent = {model: 'โมเดลภาษาไทยเสนอ · กฎตรวจปลายทาง', rules: 'เลือกจากกฎรับแจ้งเหตุ',
       semantic: 'โมเดลอ่านความหมายเสนอ · กฎตรวจปลายทาง',
+      practice: state.practice ? 'ระดับในฉากสมมติ · ' + state.practice.level : '',
       clarified: 'ใช้คำตอบเพิ่มเติมตรวจปลายทาง',
       guard: 'กฎส่งให้คนช่วยตรวจเหตุที่กำกวม', review: 'ข้อมูลยังไม่ชัด ขอให้เจ้าหน้าที่ช่วย'}[state.source] || '';
     summary.append(heading, label, source);
   }
   find('location-detail').textContent = state.landmark || 'ยังไม่มีจุดสังเกต';
+  find('case-detail').textContent = state.report || 'ยังไม่มีข้อมูล';
 }
 
 function render() {
-  const [status, title, hint] = copy[state.stage];
+  const [status, title, hint] = (silent() && textCopy[state.stage]) || copy[state.stage];
+  const practice = state.practice;
   find('stage-label').textContent = status;
-  find('call-prompt').textContent = state.stage === 'review'
-    ? 'ขอทวนค่ะ ปลายทางคือ ' + destinations[state.route].name + ' ใช่ไหมคะ'
-    : state.stage === 'clarify' ? questions[state.question.kind][1] : title;
+  let prompt = title;
+  if (state.stage === 'review') {
+    prompt = practice ? 'ฉากสมมติ ' + practice.level + ' ส่งเรื่องไปที่' + practice.name + ' ใช่ไหมคะ'
+      : 'ขอทวนค่ะ ปลายทางคือ ' + destination().name + ' ใช่ไหมคะ';
+  } else if (state.stage === 'clarify') {
+    prompt = questions[state.question.kind][1];
+  } else if (state.stage === 'connected' && practice) {
+    prompt = practice.next;
+  }
+  find('call-prompt').textContent = prompt;
   find('call-notice').textContent = hint;
   find('heard').hidden = !state.heard;
-  find('heard').textContent = state.heard ? 'ได้ยินว่า “' + state.heard + '”' : '';
+  find('heard').textContent = state.heard ? (silent() ? 'ข้อความ “' : 'ได้ยินว่า “') + state.heard + '”' : '';
   updateDialpad();
-  find('manual-controls').hidden = !interactive();
+  find('manual-controls').hidden = silent() || !interactive();
+  access.update(state.stage, interactive());
   const buttons = find('call-options');
   buttons.replaceChildren();
   if (state.stage === 'open') {
-    const labels = {'1': 'การแพทย์', '2': 'เหตุด่วน', '3': 'ไฟไหม้', '4': 'ปัญหาสังคม', '0': 'ขอคนช่วย'};
     for (const key of ['1', '2', '3', '4', '0']) {
-      buttons.append(makeButton(key + ' ' + labels[key], () => selectRoute(dialChoices[key])));
+      buttons.append(makeButton(key + ' ' + keypadTopics[key], () => keypress(key)));
     }
   } else if (state.stage === 'clarify') {
     if (state.question.kind === 'fire') {
       buttons.append(makeButton('1 ยังเห็น', () => receive('เห็น')),
         makeButton('2 ไม่เห็น', () => receive('ไม่เห็นไฟหรือควัน')));
     }
-    buttons.append(makeButton('0 ขอคนช่วย', () => selectRoute('human', 'guard')));
+    buttons.append(makeButton('0 ขอคนช่วย', () => keypress('0')));
   } else if (state.stage === 'review') {
-    buttons.append(makeButton('1 ใช่ ไปต่อ', () => go('location')), makeButton('2 เล่าใหม่', reopen),
-      makeButton('0 ขอคนช่วย', () => selectRoute('human')));
+    buttons.append(makeButton('1 ใช่ ไปต่อ', () => keypress('1')), makeButton('2 เล่าใหม่', () => keypress('2')),
+      makeButton('0 ขอคนช่วย', () => keypress('0')));
   } else if (state.stage === 'location') {
-    buttons.append(makeButton('2 ข้ามจุดสังเกต', () => transfer('')));
+    buttons.append(makeButton('2 ข้ามจุดสังเกต', () => keypress('2')));
   }
   displayRoute();
 }
@@ -350,6 +394,7 @@ function releaseMic() {
 }
 
 function go(stage, delay = 0) {
+  const focusAnswer = silent() && find('answer-controls').contains(document.activeElement);
   clearTimeout(timer);
   stopListening();
   stopSound();
@@ -359,24 +404,31 @@ function go(stage, delay = 0) {
   find('typed-answer').value = '';
   message();
   render();
+  if (focusAnswer) (interactive() ? find('typed-answer') : find('call-end')).focus({preventScroll: true});
   if (stage === 'idle') {
     activity('ยังไม่ได้โทร');
     return;
   }
-  if (stage === 'handoff') releaseMic();
+  if (stage === 'handoff') {
+    releaseMic();
+    access.resetCamera();
+  }
   playStage(delay);
 }
 
 function reopen() {
+  state.practice = null;
   state.route = null;
   state.source = null;
   state.landmark = '';
   state.heard = '';
+  state.report = '';
   state.question = null;
   go('open');
 }
 
 function selectRoute(route, source = null, delay = 0) {
+  if (source !== 'practice') state.practice = null;
   state.route = route;
   state.source = source;
   state.question = null;
@@ -411,6 +463,11 @@ function transfer(landmark) {
 
 function retry(text) {
   state.unclear++;
+  if (silent()) {
+    access.append(text);
+    activity('รอข้อความ');
+    return;
+  }
   message(text);
   if (state.unclear >= 2) {
     activity('พักการฟัง');
@@ -424,17 +481,21 @@ function retry(text) {
 }
 
 function receive(text) {
+  if (!interactive()) return;
   text = text.trim().slice(0, 180);
   if (!text) {
-    retry('ยังฟังไม่ชัด ลองพูดอีกครั้ง');
+    retry(silent() ? 'พิมพ์ข้อความหรือเลือกปุ่มตอบได้เลยค่ะ' : 'ยังฟังไม่ชัด ลองพูดอีกครั้ง');
     return;
   }
+  access.append(text, true);
   if (state.stage === 'open') {
     state.heard = text;
+    state.report = text;
     handleReport(text);
   } else if (state.stage === 'clarify') {
     const question = state.question;
     state.heard = text;
+    state.report = (question.text + ' / ' + text).slice(0, 360);
     if (question.kind === 'fire') {
       const decision = resolveFireAnswer(text, question.initialDecision, question.text);
       if (decision) selectRoute(decision.route, decision.source);
@@ -450,7 +511,7 @@ function receive(text) {
     const result = confirmation(text);
     if (result === 'yes') go('location');
     else if (result === 'no') reopen();
-    else retry('ยังไม่แน่ใจ ลองพูดว่า “ใช่” หรือ “ไม่ใช่”');
+    else retry(silent() ? 'พิมพ์ว่า “ใช่” หรือ “ไม่ใช่”' : 'ยังไม่แน่ใจ ลองพูดว่า “ใช่” หรือ “ไม่ใช่”');
   } else if (state.stage === 'location') {
     const skip = /^(?:ไม่ทราบ|ไม่รู้|ไม่มี|ข้าม)(?:ตำแหน่ง|จุดสังเกต|ครับ|ค่ะ|คะ|จ้ะ|จ้า)*$/u.test(text.replace(/\s+/gu, ''));
     transfer(skip ? '' : text);
@@ -571,7 +632,21 @@ function listen() {
   else if (browserMode) listenBrowser();
 }
 
-async function startCall(example = '') {
+function beginCall(example, practice, delay = 0) {
+  state.route = null;
+  state.source = null;
+  state.question = null;
+  state.landmark = '';
+  state.report = example;
+  state.heard = example;
+  state.practice = practice;
+  access.append(example, true);
+  if (practice) selectRoute(practice.route, 'practice', delay);
+  else if (example) handleReport(example, true, delay);
+  else go('open', delay);
+}
+
+async function startCall(example = '', practice = null) {
   if (!example && (connecting || state.stage !== 'idle')) return;
   if (!example && dialed && dialed !== demoNumber) {
     message('เดโมใช้เบอร์ 100 เท่านั้น ลบเลขแล้วลองใหม่ได้');
@@ -582,6 +657,25 @@ async function startCall(example = '') {
   clearTimeout(timer);
   releaseMic();
   stopSound();
+  if (silent()) {
+    connecting = false;
+    access.clear();
+    if (state.channel === 'vrs') {
+      state.route = null;
+      state.source = null;
+      state.practice = null;
+      state.question = null;
+      state.report = '';
+      state.landmark = '';
+      state.heard = '';
+      relaySelection = {example, practice};
+      go('relay');
+    } else {
+      beginCall(example, practice);
+    }
+    find('channel-inbox').scrollIntoView({block: 'nearest'});
+    return;
+  }
   startAudio();
   connecting = true;
   updateDialpad();
@@ -609,13 +703,7 @@ async function startCall(example = '') {
     if (id === callId) connecting = false;
   }
   if (id !== callId) return;
-  state.route = null;
-  state.source = null;
-  state.question = null;
-  state.landmark = '';
-  state.heard = example;
-  if (example) handleReport(example, true, 620);
-  else go('open', 620);
+  beginCall(example, practice, 620);
   if (permissionError) message('ยังไม่ได้อนุญาตไมค์ วางสายแล้วเริ่มใหม่ หรือใช้ปุ่มและข้อความ');
   else if (!automatic) message('เครื่องนี้ไม่มีการถอดเสียง ใช้ปุ่มหรือพิมพ์ตอบได้');
   else if (browserMode) message('เบราว์เซอร์อาจส่งเสียงไปประมวลผล ใช้เฉพาะข้อมูลสมมติ');
@@ -630,22 +718,60 @@ function replay() {
 }
 
 function fillExamples() {
-  for (const [label, text] of examples) {
+  function card(label, text, target, practice = null) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'example-card';
+    if (practice) button.dataset.practice = practice.clip;
     const title = document.createElement('strong');
     title.textContent = 'ลองเคส ' + label;
     const description = document.createElement('small');
     description.textContent = '“' + text + '”';
     button.append(title, description);
     button.addEventListener('click', () => {
-      startCall(text);
-      find('call-title').scrollIntoView({block: 'start'});
+      startCall(text, practice);
+      if (!silent()) find('call-title').scrollIntoView({block: 'start'});
     });
-    find('dispatch-examples').append(button);
+    find(target).append(button);
   }
+  for (const [label, text] of examples) card(label, text, 'dispatch-examples');
+  for (const practice of practiceCases) card(practice.level, practice.text, 'practice-examples', practice);
 }
+
+function endCall() {
+  callId++;
+  connecting = false;
+  dialed = '';
+  releaseMic();
+  access.clear();
+  relaySelection = null;
+  state.practice = null;
+  state.route = null;
+  state.source = null;
+  state.question = null;
+  state.landmark = '';
+  state.report = '';
+  state.heard = '';
+  go('idle');
+}
+
+for (const button of document.querySelectorAll('[data-channel]')) {
+  button.addEventListener('click', () => {
+    if (state.channel === button.dataset.channel) return;
+    state.channel = button.dataset.channel;
+    access.setMode(state.channel);
+    endCall();
+  });
+}
+
+find('relay-accept').addEventListener('click', () => {
+  if (state.stage !== 'relay' || !relaySelection) return;
+  const {example, practice} = relaySelection;
+  relaySelection = null;
+  access.append('ผู้ร่วมทดลองรับบทล่ามแล้ว');
+  beginCall(example, practice);
+  if (interactive()) find('typed-answer').focus({preventScroll: true});
+});
 
 find('call-start').addEventListener('click', () => startCall());
 find('load-semantics').addEventListener('click', loadSemantics);
@@ -657,16 +783,7 @@ find('dial-clear').addEventListener('click', () => {
 });
 for (const key of keypad) key.addEventListener('click', () => keypress(key.dataset.dial));
 find('call-end').addEventListener('click', () => {
-  callId++;
-  connecting = false;
-  dialed = '';
-  releaseMic();
-  state.route = null;
-  state.source = null;
-  state.question = null;
-  state.landmark = '';
-  state.heard = '';
-  go('idle');
+  endCall();
   find('call-start').focus();
 });
 find('text-form').addEventListener('submit', (event) => {
@@ -676,6 +793,9 @@ find('text-form').addEventListener('submit', (event) => {
   state.turn++;
   receive(find('typed-answer').value);
 });
-window.addEventListener('pagehide', releaseMic);
+window.addEventListener('pagehide', endCall);
+const initialMode = new URLSearchParams(location.search).get('channel');
+if (['sms', 'tty', 'vrs'].includes(initialMode)) state.channel = initialMode;
+access.setMode(state.channel);
 fillExamples();
 render();
