@@ -159,5 +159,15 @@
     ['ได้กลิ่นไหม้ แต่ยังไม่เห็นต้นเหตุ', 'ได้กลิ่นไหม้จากครัว แต่ยังไม่แน่ใจว่ามีไฟลุก', 'human', 'fire']
   ];
 
-  root.dispatchCore = {destinations, classify, analyze, confirmation, clarificationFor, resolveFireAnswer, semanticDecision, dialChoices, examples};
+  // These outcomes belong to the named rehearsal scenes only. Free-form reports use the ordinary routing flow.
+  const practiceCases = [
+    {level: 'เร่งด่วนสูง', text: 'คุณตาในฉากทรุดลง เรียกแล้วไม่ตอบ', route: 'medical', clip: 'practicered',
+      name: 'ทีมฉุกเฉินจำลอง', next: 'ทีมฉุกเฉินจำลองรับเรื่องเพื่อประเมินต่อ'},
+    {level: 'ประเมินภายในวันนี้', text: 'ผู้ป่วยในฉากต้องการให้คลินิกประเมินอาการวันนี้', route: 'human', clip: 'practiceamber',
+      name: 'คลินิกจำลอง', next: 'คลินิกจำลองรับคำขอประเมินภายในวันนี้'},
+    {level: 'ทบทวนการดูแลที่บ้าน', text: 'ผู้ป่วยในฉากอยากทบทวนแผนดูแลที่ได้รับจากคลินิก', route: 'human', clip: 'practicegreen',
+      name: 'ทีมดูแลจำลอง', next: 'ทีมดูแลจำลองรับคำขอทบทวนแผนดูแลที่บ้าน'}
+  ];
+
+  root.dispatchCore = {destinations, classify, analyze, confirmation, clarificationFor, resolveFireAnswer, semanticDecision, dialChoices, examples, practiceCases};
 })(globalThis);
