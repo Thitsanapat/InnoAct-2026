@@ -1,7 +1,7 @@
 'use strict';
 
 const find = (id) => document.getElementById(id);
-const {destinations, analyze, confirmation, dialChoices, examples} = globalThis.dispatchCore;
+const {destinations, analyze, confirmation, clarificationFor, resolveFireAnswer, semanticDecision, dialChoices, examples} = globalThis.dispatchCore;
 const useServer = document.documentElement.dataset.transport === 'server';
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const AudioContextType = window.AudioContext || window.webkitAudioContext;
@@ -9,7 +9,7 @@ const player = new Audio();
 const demoNumber = '100';
 const keypad = document.querySelectorAll('[data-dial]');
 const digitRows = ['123', '456', '789', '*0#'];
-const state = {stage: 'idle', route: null, source: null, landmark: '', heard: '', turn: 0, unclear: 0};
+const state = {stage: 'idle', route: null, source: null, question: null, landmark: '', heard: '', turn: 0, unclear: 0};
 const canRecord = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && AudioContextType);
 const hasLocalMic = useServer && canRecord
   ? fetch('/api/dispatch-capabilities').then((response) => response.json())
@@ -28,18 +28,27 @@ let utterance;
 let automatic = false;
 let dialed = '';
 let connecting = false;
+let semanticWorker;
+let semanticReady = false;
+let semanticId = 0;
+let semanticPending;
 
 const copy = {
   idle: ['พร้อมโทร', 'โทรเข้ามาเล่าเหตุได้เลย', 'กดเริ่มสาย จากนั้นรอคำถามแล้วพูดตอบ'],
   open: ['รอฟังเหตุ', 'เล่าได้เลยค่ะ เกิดอะไรขึ้น', 'บอกสั้น ๆ ว่าเกิดอะไรขึ้น ใช้เหตุสมมติเท่านั้น'],
+  clarify: ['ขอถามเพิ่ม', '', 'พูดหรือพิมพ์ตอบ หรือกด 0 ให้เจ้าหน้าที่ช่วย'],
   review: ['ยืนยันปลายทาง', '', 'พูดว่า “ใช่” เพื่อไปต่อ หรือ “ไม่ใช่” เพื่อเล่าใหม่'],
   location: ['จุดเกิดเหตุ', 'เหตุอยู่ใกล้จุดสังเกตอะไรคะ', 'บอกจุดสังเกตสมมติ หรือพูดว่า “ไม่ทราบ” ก็ได้'],
   handoff: ['กำลังส่งสาย', 'กำลังจำลองการส่งสาย', 'กำลังส่งสรุปให้เจ้าหน้าที่ปลายทางจำลอง'],
   connected: ['รับสายแล้ว', 'เจ้าหน้าที่จำลองรับช่วงแล้วค่ะ', 'เมื่อพร้อม กดวางสายเพื่อจบการทดลอง']
 };
+const questions = {
+  fire: ['clarifyfire', 'ตอนนี้ยังเห็นไฟหรือควันอยู่ไหมคะ ตอบว่าเห็น ไม่เห็น หรือไม่แน่ใจก็ได้ค่ะ'],
+  details: ['clarifydetails', 'ค่อย ๆ เล่าได้ค่ะ ตอนนี้เกิดอะไรขึ้น และอยากให้ช่วยเรื่องอะไรคะ']
+};
 
 function interactive() {
-  return ['open', 'review', 'location'].includes(state.stage);
+  return ['open', 'clarify', 'review', 'location'].includes(state.stage);
 }
 
 function activity(label, listening = false) {
@@ -52,6 +61,59 @@ function message(text = '') {
   const target = find('dispatch-error');
   target.textContent = text;
   target.hidden = !text;
+}
+
+function loadSemantics() {
+  if (semanticWorker) return;
+  const button = find('load-semantics');
+  const status = find('semantic-status');
+  let loadTimeout;
+  const unavailable = () => {
+    clearTimeout(loadTimeout);
+    semanticPending?.finish(null);
+    semanticWorker?.terminate();
+    semanticWorker = undefined;
+    semanticReady = false;
+    status.textContent = 'โหลดไม่สำเร็จ เดโมปกติยังเล่นได้';
+    button.disabled = false;
+  };
+  try {
+    const worker = new Worker('./dispatch-semantic-worker.js?v=2', {type: 'module'});
+    semanticWorker = worker;
+    button.disabled = true;
+    status.textContent = 'กำลังโหลดโมเดล ระหว่างนี้โทรได้เลย';
+    loadTimeout = setTimeout(unavailable, 150000);
+    worker.onerror = unavailable;
+    worker.onmessage = ({data}) => {
+      if (semanticWorker !== worker) return;
+      if (data.type === 'ready') {
+        clearTimeout(loadTimeout);
+        semanticReady = true;
+        status.textContent = 'โมเดลอ่านความหมายพร้อมแล้ว';
+      } else if (data.type === 'unavailable') {
+        unavailable();
+      } else if (data.type === 'result' && semanticPending?.id === data.id) {
+        semanticPending.finish(data.scores);
+      }
+    };
+  } catch {
+    unavailable();
+  }
+}
+
+function scoreSemantics(text) {
+  semanticPending?.finish(null);
+  const id = ++semanticId;
+  return new Promise((resolve) => {
+    const finish = (scores) => {
+      clearTimeout(deadline);
+      if (semanticPending?.id === id) semanticPending = undefined;
+      resolve(scores);
+    };
+    const deadline = setTimeout(() => finish(null), 3500);
+    semanticPending = {id, finish};
+    semanticWorker.postMessage({id, text});
+  });
 }
 
 function stopSound() {
@@ -103,7 +165,8 @@ function updateDialpad() {
   find('dial-clear').disabled = !dialed || connecting;
   find('listen-again').hidden = idle;
   find('listen-again').disabled = !interactive();
-  const activeKeys = {open: '012349', review: '0129', location: '29'}[state.stage] || '';
+  const clarifyKeys = state.question?.kind === 'fire' ? '0129' : '09';
+  const activeKeys = {open: '012349', clarify: clarifyKeys, review: '0129', location: '29'}[state.stage] || '';
   for (const key of keypad) {
     const digit = key.dataset.dial;
     key.disabled = connecting || (idle ? !/\d/.test(digit) : !activeKeys.includes(digit));
@@ -124,6 +187,11 @@ function keypress(digit) {
     replay();
   } else if (state.stage === 'open' && dialChoices[digit]) {
     selectRoute(dialChoices[digit]);
+  } else if (state.stage === 'clarify') {
+    if (digit === '0') selectRoute('human', 'guard');
+    else if (state.question.kind === 'fire' && (digit === '1' || digit === '2')) {
+      receive(digit === '1' ? 'เห็น' : 'ไม่เห็นไฟหรือควัน');
+    }
   } else if (state.stage === 'review') {
     if (digit === '1') go('location');
     else if (digit === '2') reopen();
@@ -181,6 +249,9 @@ function playStage(delay = 0) {
   };
   if (state.stage === 'review') {
     say(state.route, find('call-prompt').textContent, done, delay);
+  } else if (state.stage === 'clarify') {
+    const [clip, prompt] = questions[state.question.kind];
+    say(clip, prompt, done, delay);
   } else {
     say(state.stage, copy[state.stage][1], done, delay);
   }
@@ -214,6 +285,8 @@ function displayRoute() {
     const source = document.createElement('p');
     source.className = 'route-state';
     source.textContent = {model: 'โมเดลภาษาไทยเสนอ · กฎตรวจปลายทาง', rules: 'เลือกจากกฎรับแจ้งเหตุ',
+      semantic: 'โมเดลอ่านความหมายเสนอ · กฎตรวจปลายทาง',
+      clarified: 'ใช้คำตอบเพิ่มเติมตรวจปลายทาง',
       guard: 'กฎส่งให้คนช่วยตรวจเหตุที่กำกวม', review: 'ข้อมูลยังไม่ชัด ขอให้เจ้าหน้าที่ช่วย'}[state.source] || '';
     summary.append(heading, label, source);
   }
@@ -224,7 +297,8 @@ function render() {
   const [status, title, hint] = copy[state.stage];
   find('stage-label').textContent = status;
   find('call-prompt').textContent = state.stage === 'review'
-    ? 'ขอทวนค่ะ ปลายทางคือ ' + destinations[state.route].name + ' ใช่ไหมคะ' : title;
+    ? 'ขอทวนค่ะ ปลายทางคือ ' + destinations[state.route].name + ' ใช่ไหมคะ'
+    : state.stage === 'clarify' ? questions[state.question.kind][1] : title;
   find('call-notice').textContent = hint;
   find('heard').hidden = !state.heard;
   find('heard').textContent = state.heard ? 'ได้ยินว่า “' + state.heard + '”' : '';
@@ -237,6 +311,12 @@ function render() {
     for (const key of ['1', '2', '3', '4', '0']) {
       buttons.append(makeButton(key + ' ' + labels[key], () => selectRoute(dialChoices[key])));
     }
+  } else if (state.stage === 'clarify') {
+    if (state.question.kind === 'fire') {
+      buttons.append(makeButton('1 ยังเห็น', () => receive('เห็น')),
+        makeButton('2 ไม่เห็น', () => receive('ไม่เห็นไฟหรือควัน')));
+    }
+    buttons.append(makeButton('0 ขอคนช่วย', () => selectRoute('human', 'guard')));
   } else if (state.stage === 'review') {
     buttons.append(makeButton('1 ใช่ ไปต่อ', () => go('location')), makeButton('2 เล่าใหม่', reopen),
       makeButton('0 ขอคนช่วย', () => selectRoute('human')));
@@ -292,13 +372,35 @@ function reopen() {
   state.source = null;
   state.landmark = '';
   state.heard = '';
+  state.question = null;
   go('open');
 }
 
-function selectRoute(route, source = null) {
+function selectRoute(route, source = null, delay = 0) {
   state.route = route;
   state.source = source;
-  go('review');
+  state.question = null;
+  go('review', delay);
+}
+
+async function handleReport(text, canAsk = true, delay = 0) {
+  let decision = analyze(text);
+  let kind = clarificationFor(text, decision);
+  if (!delay && semanticReady && text.length >= 10 && decision.source === 'review' && kind !== 'fire') {
+    const turn = state.turn;
+    activity('กำลังตีความข้อความ');
+    decision = semanticDecision(await scoreSemantics(text), decision);
+    if (turn !== state.turn) return;
+    kind = clarificationFor(text, decision);
+  }
+  if (canAsk && kind) {
+    state.question = {kind, text, initialDecision: decision};
+    go('clarify', delay);
+  } else if (kind === 'fire') {
+    selectRoute('human', 'guard', delay);
+  } else {
+    selectRoute(decision.route, decision.source, delay);
+  }
 }
 
 function transfer(landmark) {
@@ -329,8 +431,21 @@ function receive(text) {
   }
   if (state.stage === 'open') {
     state.heard = text;
-    const decision = analyze(text);
-    selectRoute(decision.route, decision.source);
+    handleReport(text);
+  } else if (state.stage === 'clarify') {
+    const question = state.question;
+    state.heard = text;
+    if (question.kind === 'fire') {
+      const decision = resolveFireAnswer(text, question.initialDecision, question.text);
+      if (decision) selectRoute(decision.route, decision.source);
+      else if (state.unclear) selectRoute('human', 'guard');
+      else {
+        question.text += ' ' + text;
+        retry('ยังไม่ชัดว่ามีไฟหรือควันไหม ลองตอบอีกครั้งได้เลย');
+      }
+    } else {
+      handleReport(question.text + ' ' + text, false);
+    }
   } else if (state.stage === 'review') {
     const result = confirmation(text);
     if (result === 'yes') go('location');
@@ -494,12 +609,13 @@ async function startCall(example = '') {
     if (id === callId) connecting = false;
   }
   if (id !== callId) return;
-  const decision = example ? analyze(example) : null;
-  state.route = decision?.route ?? null;
-  state.source = decision?.source ?? null;
+  state.route = null;
+  state.source = null;
+  state.question = null;
   state.landmark = '';
   state.heard = example;
-  go(example ? 'review' : 'open', 620);
+  if (example) handleReport(example, true, 620);
+  else go('open', 620);
   if (permissionError) message('ยังไม่ได้อนุญาตไมค์ วางสายแล้วเริ่มใหม่ หรือใช้ปุ่มและข้อความ');
   else if (!automatic) message('เครื่องนี้ไม่มีการถอดเสียง ใช้ปุ่มหรือพิมพ์ตอบได้');
   else if (browserMode) message('เบราว์เซอร์อาจส่งเสียงไปประมวลผล ใช้เฉพาะข้อมูลสมมติ');
@@ -532,6 +648,7 @@ function fillExamples() {
 }
 
 find('call-start').addEventListener('click', () => startCall());
+find('load-semantics').addEventListener('click', loadSemantics);
 find('listen-again').addEventListener('click', replay);
 find('dial-clear').addEventListener('click', () => {
   dialed = dialed.slice(0, -1);
@@ -546,6 +663,7 @@ find('call-end').addEventListener('click', () => {
   releaseMic();
   state.route = null;
   state.source = null;
+  state.question = null;
   state.landmark = '';
   state.heard = '';
   go('idle');
