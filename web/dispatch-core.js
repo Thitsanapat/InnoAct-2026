@@ -16,15 +16,71 @@
   };
   const dialChoices = Object.freeze({'1': 'medical', '2': 'danger', '3': 'fire', '4': 'social', '0': 'human'});
 
-  function classify(text) {
+  function ruleDetails(text) {
     const compact = text.normalize('NFKC').replace(/\s+/gu, '');
-    const matches = Object.entries(words).filter(([, regex]) => {
-      const found = regex.exec(compact);
-      if (!found) return false;
-      const before = compact.slice(Math.max(0, found.index - 10), found.index);
-      return !/(ไม่|ไม่ได้|ไม่ใช่|ไม่มี|ไม่เคย|ยังไม่|หายจาก)$/u.test(before);
-    }).map(([route]) => route);
-    return matches.length === 1 ? matches[0] : 'human';
+    const matches = [];
+    let negation = false;
+    for (const [route, regex] of Object.entries(words)) {
+      for (const found of compact.matchAll(new RegExp(regex.source, 'gu'))) {
+        const before = compact.slice(Math.max(0, found.index - 18), found.index);
+        if (/(ไม่|ไม่ได้|ไม่ใช่|ไม่มี|ไม่เคย|ยังไม่|หายจาก|ไม่ได้เกิด|ไม่ได้มี)$/u.test(before)) {
+          negation = true;
+        } else if (!matches.includes(route)) {
+          matches.push(route);
+        }
+      }
+    }
+    return {matches, negation};
+  }
+
+  function classify(text) {
+    const {matches, negation} = ruleDetails(text);
+    return !negation && matches.length === 1 ? matches[0] : 'human';
+  }
+
+  function modelScores(text, model) {
+    const chars = Array.from(text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}]/gu, ''));
+    const features = new Set();
+    for (const size of model.sizes) {
+      for (let index = 0; index + size <= chars.length; index++) {
+        features.add(chars.slice(index, index + size).join(''));
+      }
+    }
+    const scores = model.labels.map(() => 0);
+    let sumSquares = 0;
+    let matched = 0;
+    for (const feature of features) {
+      const weights = model.coefficients[feature];
+      if (!Array.isArray(weights)) continue;
+      sumSquares += weights[0];
+      matched++;
+      scores.forEach((_, index) => { scores[index] += weights[index + 1]; });
+    }
+    const norm = Math.sqrt(sumSquares) || 1;
+    const ranked = scores.map((score, index) => ({route: model.labels[index], score: score / norm}))
+      .sort((first, second) => second.score - first.score);
+    return {ranked, matched};
+  }
+
+  // The model may only suggest one of the existing demo routes, after the rule checks.
+  function analyze(text, model = root.careCallTextModel) {
+    const clean = text.normalize('NFKC').trim();
+    const compact = clean.replace(/\s+/gu, '');
+    if (/^(ถ้า|กรณีที่|ขอถามว่า|ขอเบอร์|เบอร์อะไร)|แค่สอบถาม|ไม่มีเหตุจริง/u.test(compact)) {
+      return {route: 'human', source: 'guard'};
+    }
+    const {matches, negation} = ruleDetails(clean);
+    if (negation || matches.length > 1) return {route: 'human', source: 'guard'};
+    if (matches.length === 1) return {route: matches[0], source: 'rules'};
+    if (!model || compact.length < 10) {
+      return {route: 'human', source: 'review'};
+    }
+    const {ranked: [first, second], matched} = modelScores(clean, model);
+    if (matched < 8 || !Object.hasOwn(destinations, first.route) || first.route === 'human' ||
+        first.score < 0.25 || first.score - second.score < 0.055) {
+      return {route: 'human', source: 'review'};
+    }
+    return {route: first.route, source: 'model'};
   }
 
   function confirmation(text) {
@@ -46,9 +102,10 @@
     ['ไฟลุกในร้าน', 'ไฟลุกในร้านที่กรุงเทพฯ ช่วยด้วยค่ะ', 'fire'],
     ['ไม่มีที่พักคืนนี้', 'คืนนี้ไม่มีที่พัก ขอความช่วยเหลือหน่อยค่ะ', 'social'],
     ['ผู้สูงอายุไร้ที่พึ่ง', 'พบผู้สูงอายุไม่มีที่อยู่ ไม่มีใครดูแล', 'social'],
+    ['ปลุกแล้วไม่ตื่น', 'ปลุกคุณตาแล้วไม่ตื่น เรียกก็ไม่ตอบ', 'medical'],
     ['มีหลายเหตุพร้อมกัน', 'รถชนแล้วมีไฟลุก ไม่รู้ต้องโทรหาใคร', 'human'],
     ['กลัวโทรไปรบกวน', 'มีเรื่องอยากขอความช่วยเหลือ แต่กลัวโทรไปรบกวน', 'human']
   ];
 
-  root.dispatchCore = {destinations, classify, confirmation, dialChoices, examples};
+  root.dispatchCore = {destinations, classify, analyze, confirmation, dialChoices, examples};
 })(globalThis);

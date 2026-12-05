@@ -1,7 +1,7 @@
 'use strict';
 
 const find = (id) => document.getElementById(id);
-const {destinations, classify, confirmation, dialChoices, examples} = globalThis.dispatchCore;
+const {destinations, analyze, confirmation, dialChoices, examples} = globalThis.dispatchCore;
 const useServer = document.documentElement.dataset.transport === 'server';
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const AudioContextType = window.AudioContext || window.webkitAudioContext;
@@ -9,7 +9,7 @@ const player = new Audio();
 const demoNumber = '100';
 const keypad = document.querySelectorAll('[data-dial]');
 const digitRows = ['123', '456', '789', '*0#'];
-const state = {stage: 'idle', route: null, landmark: '', heard: '', turn: 0, unclear: 0};
+const state = {stage: 'idle', route: null, source: null, landmark: '', heard: '', turn: 0, unclear: 0};
 const canRecord = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && AudioContextType);
 const hasLocalMic = useServer && canRecord
   ? fetch('/api/dispatch-capabilities').then((response) => response.json())
@@ -211,7 +211,11 @@ function displayRoute() {
     label.className = 'route-state';
     label.textContent = {review: 'รอผู้โทรยืนยันปลายทาง', location: 'ยืนยันปลายทางแล้ว',
       handoff: 'กำลังส่งสายไปปลายทางทดสอบ', connected: 'ปลายทางทดสอบรับสายแล้ว'}[state.stage];
-    summary.append(heading, label);
+    const source = document.createElement('p');
+    source.className = 'route-state';
+    source.textContent = {model: 'โมเดลภาษาไทยเสนอ · กฎตรวจปลายทาง', rules: 'เลือกจากกฎรับแจ้งเหตุ',
+      guard: 'กฎส่งให้คนช่วยตรวจเหตุที่กำกวม', review: 'ข้อมูลยังไม่ชัด ขอให้เจ้าหน้าที่ช่วย'}[state.source] || '';
+    summary.append(heading, label, source);
   }
   find('location-detail').textContent = state.landmark || 'ยังไม่มีจุดสังเกต';
 }
@@ -285,13 +289,15 @@ function go(stage, delay = 0) {
 
 function reopen() {
   state.route = null;
+  state.source = null;
   state.landmark = '';
   state.heard = '';
   go('open');
 }
 
-function selectRoute(route) {
+function selectRoute(route, source = null) {
   state.route = route;
+  state.source = source;
   go('review');
 }
 
@@ -323,7 +329,8 @@ function receive(text) {
   }
   if (state.stage === 'open') {
     state.heard = text;
-    selectRoute(classify(text));
+    const decision = analyze(text);
+    selectRoute(decision.route, decision.source);
   } else if (state.stage === 'review') {
     const result = confirmation(text);
     if (result === 'yes') go('location');
@@ -487,7 +494,9 @@ async function startCall(example = '') {
     if (id === callId) connecting = false;
   }
   if (id !== callId) return;
-  state.route = example ? classify(example) : null;
+  const decision = example ? analyze(example) : null;
+  state.route = decision?.route ?? null;
+  state.source = decision?.source ?? null;
   state.landmark = '';
   state.heard = example;
   go(example ? 'review' : 'open', 620);
@@ -536,6 +545,7 @@ find('call-end').addEventListener('click', () => {
   dialed = '';
   releaseMic();
   state.route = null;
+  state.source = null;
   state.landmark = '';
   state.heard = '';
   go('idle');
