@@ -20,6 +20,10 @@
      `((?:ตอนนี้)?ยัง(?:ลุก|ไหม้|ไม่ดับ|ดับไม่ได้)|กำลัง(?:ลุก|ไหม้)|อยู่(?!ที่|แถว))?|แผล(?:จาก)?ไฟไหม้?`)
       .normalize('NFKC'), 'gu');
   const dialChoices = Object.freeze({'1': 'medical', '2': 'danger', '3': 'fire', '4': 'social', '0': 'human'});
+  const hypothetical = /^(ถ้า|กรณีที่|ขอถามว่า|ขอเบอร์|เบอร์อะไร)|แค่สอบถาม|ไม่มีเหตุจริง|ไม่ได้เห็นเหตุจริงแค่(?:อ่าน|ดู)ข่าว/u;
+  const uncertainFire = /เหมือน(?:ว่า|จะ)?(?:ยัง)?(?:มี)?(?:ไฟไหม้|ไฟลุก|ควัน)|ไม่(?:รู้|แน่ใจ)ว่า(?:ตอนนี้)?(?:ยัง)?(?:มี)?(?:ไฟ|ควัน)/u;
+  const visibleFire = /(?:เห็น|มี)(?:เปลวไฟ|ไฟลุก|ไฟไหม้|ควัน)|ไฟยัง(?:ลุก|ไหม้|ไม่ดับ)|ควันยัง(?:ลอย|ออก|ไม่หาย)/u;
+  const noFireAnswer = /ไม่มี(?:ไฟ|ควัน)(?:หรือควัน)?|ไม่เห็น(?:ไฟ|ควัน)(?:หรือควัน)?|ไฟดับแล้ว|ควันหายแล้ว/gu;
 
   function ruleDetails(text) {
     // Keep separate fire reports and retain both signals if the burn phrase describes an active fire.
@@ -73,7 +77,7 @@
   function analyze(text, model = root.careCallTextModel) {
     const clean = text.normalize('NFKC').trim();
     const compact = clean.replace(/\s+/gu, '');
-    if (/^(ถ้า|กรณีที่|ขอถามว่า|ขอเบอร์|เบอร์อะไร)|แค่สอบถาม|ไม่มีเหตุจริง/u.test(compact)) {
+    if (hypothetical.test(compact)) {
       return {route: 'human', source: 'guard'};
     }
     const {matches, negation} = ruleDetails(clean);
@@ -88,6 +92,46 @@
       return {route: 'human', source: 'review'};
     }
     return {route: first.route, source: 'model'};
+  }
+
+  function clarificationFor(text, decision) {
+    const compact = text.normalize('NFKC').replace(/\s+/gu, '');
+    if (hypothetical.test(compact)) return null;
+    if (uncertainFire.test(compact) || (/กลิ่นไหม้/u.test(compact) && !visibleFire.test(compact.replace(noFireAnswer, '')))) {
+      return 'fire';
+    }
+    return decision.source === 'review' ? 'details' : null;
+  }
+
+  function resolveFireAnswer(text, initialDecision, report) {
+    const compact = text.normalize('NFKC').replace(/[\s.!?,]+/gu, '');
+    const handoff = {route: 'human', source: 'guard'};
+    if (/ไม่(?:รู้|แน่ใจ|ทราบ)|เหมือน|อาจจะ|มองไม่เห็น/u.test(compact)) return handoff;
+    const reply = confirmation(text);
+    const remainder = compact.replace(noFireAnswer, '');
+    const no = reply === 'no' || remainder !== compact || /^(?:ไม่เห็น|ไม่มีแล้ว)(?:ครับ|ค่ะ|คะ)?$/u.test(compact);
+    const yes = reply === 'yes' || visibleFire.test(remainder) || /^(?:เห็น|ยังมี|ยังเห็น)(?:ไฟ|ควัน)?(?:ครับ|ค่ะ|คะ|จ้ะ)?$/u.test(remainder);
+    const rule = ruleDetails(remainder);
+    const reported = ruleDetails(report);
+    const injuries = reported.matches.includes('medical') ||
+      /(?:แขน|มือ|ขา|เท้า|ผิวหนัง).{0,10}พอง/u.test(report.replace(/\s+/gu, ''));
+    const injured = initialDecision.route === 'medical' || injuries || rule.matches.includes('medical');
+    if (rule.negation || /ไม่มี(?:คน|ใคร|ผู้)บาดเจ็บ/u.test(remainder) ||
+        [...reported.matches, ...rule.matches].some((route) => route !== 'medical' && route !== 'fire')) return handoff;
+    if (!yes && !no) return null;
+    if (yes && !no && !injured) return {route: 'fire', source: 'clarified'};
+    if (no && !yes && injured) return {route: 'medical', source: 'clarified'};
+    return handoff;
+  }
+
+  function semanticDecision(scores, baseline) {
+    if (!scores || baseline.source !== 'review') return baseline;
+    const [first, second] = Object.entries(scores).filter(([route, score]) =>
+      Object.hasOwn(destinations, route) && Number.isFinite(score)).sort((a, b) => b[1] - a[1]);
+    if (!first || !second || first[0] === 'human' || first[1] < 0.50 || first[1] - second[1] < 0.14) {
+      return baseline;
+    }
+    return {route: first[0], source: 'semantic'};
   }
 
   function confirmation(text) {
@@ -111,8 +155,9 @@
     ['ผู้สูงอายุไร้ที่พึ่ง', 'พบผู้สูงอายุไม่มีที่อยู่ ไม่มีใครดูแล', 'social'],
     ['ปลุกแล้วไม่ตื่น', 'ปลุกคุณตาแล้วไม่ตื่น เรียกก็ไม่ตอบ', 'medical'],
     ['มีหลายเหตุพร้อมกัน', 'รถชนแล้วมีไฟลุก ไม่รู้ต้องโทรหาใคร', 'human'],
-    ['กลัวโทรไปรบกวน', 'มีเรื่องอยากขอความช่วยเหลือ แต่กลัวโทรไปรบกวน', 'human']
+    ['กลัวโทรไปรบกวน', 'มีเรื่องอยากขอความช่วยเหลือ แต่กลัวโทรไปรบกวน', 'human'],
+    ['ได้กลิ่นไหม้ แต่ยังไม่เห็นต้นเหตุ', 'ได้กลิ่นไหม้จากครัว แต่ยังไม่แน่ใจว่ามีไฟลุก', 'human', 'fire']
   ];
 
-  root.dispatchCore = {destinations, classify, analyze, confirmation, dialChoices, examples};
+  root.dispatchCore = {destinations, classify, analyze, confirmation, clarificationFor, resolveFireAnswer, semanticDecision, dialChoices, examples};
 })(globalThis);

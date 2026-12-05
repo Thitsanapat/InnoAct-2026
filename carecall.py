@@ -276,6 +276,8 @@ STATIC = {
     '/dispatch.html': ('dispatch.html', 'text/html'), '/dispatch.js': ('dispatch.js', 'text/javascript'),
     '/dispatch-core.js': ('dispatch-core.js', 'text/javascript'), '/dispatch.css': ('dispatch.css', 'text/css'),
     '/dispatch-model.js': ('dispatch-model.js', 'text/javascript'),
+    '/dispatch-semantic-worker.js': ('dispatch-semantic-worker.js', 'text/javascript'),
+    '/dispatch-semantic-head.json': ('dispatch-semantic-head.json', 'application/json'),
 }
 AUDIO_TYPES = {'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav', 'audio/wave'}
 
