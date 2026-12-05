@@ -29,6 +29,32 @@ for (const [text, route, source] of samples) {
   assert.deepEqual(analyze(text), {route, source}, text);
 }
 assert.deepEqual(analyze('ปลุกคุณตาแล้วไม่ตื่น เรียกก็ไม่ตอบ', null), {route: 'human', source: 'review'});
+
+const burnCases = [
+  ['ไฟไหมที่แขน', 'medical', 'rules'],
+  ['ไฟไหม้ที่แขน', 'medical', 'rules'],
+  ['โดนไฟไหม้ที่แขน ตอนนี้ไฟดับแล้ว', 'medical', 'rules'],
+  ['แขนโดนไฟไหม้', 'medical', 'rules'],
+  ['มีแผลจากไฟไหม้', 'medical', 'rules'],
+  ['น้ำร้อนลวกมือ', 'medical', 'rules'],
+  ['ไฟไหม้ที่หน้าบ้าน', 'fire', 'rules'],
+  ['ไฟไหม้ที่แขนเสื้อ', 'fire', 'rules'],
+  ['ไฟไหม้ที่ขาโต๊ะ', 'fire', 'rules'],
+  ['ไฟไหม้ที่มือถือ', 'fire', 'rules'],
+  ['ไฟไหม้ที่แขนอยู่', 'human', 'guard'],
+  ['ไฟกำลังไหม้ที่แขน', 'human', 'guard'],
+  ['ไฟไหม้ที่แขน ตอนนี้ยังไม่ดับ', 'human', 'guard'],
+  ['ไฟไหม้ที่แขน ตอนนี้ไฟยังไม่ดับ', 'human', 'guard'],
+  ['ไฟไหม้ที่แขนแล้วควันออกจากบ้าน', 'human', 'guard'],
+  ['ไฟไหม้บ้านแล้วแขนโดนไฟไหม้', 'human', 'guard'],
+  ['ไม่ได้ไฟไหม้ที่แขน', 'human', 'guard'],
+  ['ถ้าโดนไฟไหม้ที่แขนต้องโทรหาใคร', 'human', 'guard']
+];
+for (const [text, route, source] of burnCases) {
+  assert.deepEqual(analyze(text, null), {route, source}, text);
+  assert.deepEqual(analyze(text), {route, source}, text);
+}
+
 const ruleCorrect = samples.filter(([text, expected]) => classify(text) === expected).length;
 const hybridCorrect = samples.filter(([text, expected]) => analyze(text).route === expected).length;
-console.log(`${examples.length} demo cases passed; synthetic evaluation: rules ${ruleCorrect}/${samples.length}, hybrid ${hybridCorrect}/${samples.length}`);
+console.log(`${examples.length} demo cases and ${burnCases.length} burn routing cases passed; synthetic evaluation: rules ${ruleCorrect}/${samples.length}, hybrid ${hybridCorrect}/${samples.length}`);

@@ -9,19 +9,26 @@
     human: {name: 'เจ้าหน้าที่ช่วยเลือกหน่วยงาน', number: null}
   };
   const words = {
-    medical: /ไม่หายใจ|ไม่รู้สึกตัว|หมดสติ|หายใจไม่ออก|สำลัก|หกล้ม|ล้มลง|แน่นหน้าอก|เจ็บหน้าอก|เลือดออก|บาดเจ็บ|ชัก|รถชน/u,
+    medical: /ไม่หายใจ|ไม่รู้สึกตัว|หมดสติ|หายใจไม่ออก|สำลัก|หกล้ม|ล้มลง|แน่นหน้าอก|เจ็บหน้าอก|เลือดออก|บาดเจ็บ|ชัก|รถชน|แผลไหม้|น้ำร้อนลวก/u,
     danger: /กำลังถูกทำร้าย|กำลังทำร้าย|กำลังโดนทำร้าย|บุกรุก|ขู่จะทำร้าย|มีคนถือมีด|ถูกปล้น|โดนปล้น|ยิงกัน|งัดบ้าน|แจ้งตำรวจ/u,
-    fire: /ไฟไหม้|เพลิงไหม้|ควันออกจาก|ควันเต็ม|ไฟลุก/u,
+    fire: /ไฟไหม้|เพลิงไหม้|ควันออกจาก|ควันเต็ม|ไฟ(?:ยัง|กำลัง)?ลุก|ไฟยังไม่ดับ|ดับไฟไม่ได้/u,
     social: /ไม่มีที่นอน|ไม่มีที่อยู่|ไร้ที่พึ่ง|ไร้บ้าน|ถูกทอดทิ้ง|ไม่มีใครดูแล|ไม่มีที่พัก|หาที่พัก|ขอความช่วยเหลือทางสังคม/u
   };
+  const burnBodyPart = /(?:ต้นแขน|ท่อนแขน|แขน|ข้อมือ|มือ(?!ถือ)|นิ้ว(?:มือ|เท้า)?|ต้นขา|ขา|เท้า|ใบหน้า|ผิวหนัง)(?!เสื้อ|กางเกง|จับ|(?:ของ)?(?:โต๊ะ|เก้าอี้|เตียง))/u;
+  const fireBurn = new RegExp(
+    (`(?:ไฟ(กำลัง)?ไหม้?(?:ที่|ตรง|บริเวณ)?${burnBodyPart.source}|${burnBodyPart.source}(?:โดน|ถูก)ไฟไหม้?)` +
+     `((?:ตอนนี้)?ยัง(?:ลุก|ไหม้|ไม่ดับ|ดับไม่ได้)|กำลัง(?:ลุก|ไหม้)|อยู่(?!ที่|แถว))?|แผล(?:จาก)?ไฟไหม้?`)
+      .normalize('NFKC'), 'gu');
   const dialChoices = Object.freeze({'1': 'medical', '2': 'danger', '3': 'fire', '4': 'social', '0': 'human'});
 
   function ruleDetails(text) {
-    const compact = text.normalize('NFKC').replace(/\s+/gu, '');
+    // Keep separate fire reports and retain both signals if the burn phrase describes an active fire.
+    const compact = text.normalize('NFKC').replace(/\s+/gu, '')
+      .replace(fireBurn, (_, activePrefix, activeSuffix) => activePrefix || activeSuffix ? 'บาดเจ็บไฟลุก' : 'บาดเจ็บ');
     const matches = [];
     let negation = false;
     for (const [route, regex] of Object.entries(words)) {
-      for (const found of compact.matchAll(new RegExp(regex.source, 'gu'))) {
+      for (const found of compact.matchAll(new RegExp(regex.source.normalize('NFKC'), 'gu'))) {
         const before = compact.slice(Math.max(0, found.index - 18), found.index);
         if (/(ไม่|ไม่ได้|ไม่ใช่|ไม่มี|ไม่เคย|ยังไม่|หายจาก|ไม่ได้เกิด|ไม่ได้มี)$/u.test(before)) {
           negation = true;
