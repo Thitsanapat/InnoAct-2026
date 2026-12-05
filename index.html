@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="th" data-transport="browser">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5ed">
+  <title>ทดลองใช้ CareCall AI</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./demo.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="frame header-inner">
+      <a class="brand" href="#top" aria-label="CareCall AI หน้าแรก">
+        <span class="brand-mark" aria-hidden="true"><i></i></span>
+        <span>CareCall<span class="brand-ai"> AI</span></span>
+      </a>
+      <nav aria-label="เมนูหลัก">
+        <a href="#demo">ทดลองโทร</a>
+        <a href="./dispatch.html">เล่าเหตุด้วยเสียง</a>
+      </nav>
+      <span class="header-tag"><i aria-hidden="true"></i> โหมดสาธิต</span>
+    </div>
+  </header>
+
+  <main id="top" class="frame">
+    <section class="intro" aria-labelledby="main-title">
+      <div>
+        <p class="intro-label">บริการสุขภาพผ่านโทรศัพท์กดปุ่ม</p>
+        <h1 id="main-title">ลองโทรหา <span>CareCall</span></h1>
+        <p class="intro-copy">เริ่มสายจำลองแล้วตอบด้วยเสียงหรือปุ่มเลข ดูว่าเจ้าหน้าที่รับเรื่องต่ออย่างไร</p>
+        <p><a href="./dispatch.html">ลองเล่าเหตุและฟังเสียงตอบกลับ ↗</a></p>
+      </div>
+      <aside class="safety-note"><span class="safety-icon" aria-hidden="true">!</span><div><strong>ใช้ข้อมูลสมมติเท่านั้น</strong><span>เหตุฉุกเฉินจริง โทร 1669 โดยตรง</span></div></aside>
+    </section>
+
+    <section id="demo" class="demo-grid" aria-label="เดโมผู้ใช้และเจ้าหน้าที่">
+      <article class="caller" aria-labelledby="caller-heading">
+        <div class="panel-heading caller-heading">
+          <div><h2 id="caller-heading">โทรศัพท์จำลอง</h2><p>ลองเป็นผู้โทร</p></div>
+          <p id="caller-status" class="pill caller-status"><span></span>พร้อมโทร</p>
+        </div>
+
+        <div class="phone-stage">
+          <div class="device">
+            <div class="speaker" aria-hidden="true"></div>
+            <div class="device-screen">
+              <div class="screen-top" aria-hidden="true">
+                <span class="signal"><i></i><i></i><i></i><i></i></span>
+                <span class="screen-brand">CARECALL</span>
+                <span class="battery"></span>
+              </div>
+              <div id="start-screen">
+                <p class="screen-label">หมายเลขสำหรับเดโม</p>
+                <p class="dial-number">100</p>
+                <p class="screen-hint">กดปุ่มเริ่มสายด้านล่าง</p>
+              </div>
+              <div id="session-screen" hidden>
+                <div class="prompt-box" aria-live="polite" aria-atomic="true">
+                  <p id="session-step" class="screen-label"></p>
+                  <h3 id="prompt" tabindex="-1"></h3>
+                  <p id="notice" class="warning" hidden></p>
+                  <p id="case-number" hidden></p>
+                </div>
+                <div id="answers" class="answers" role="group" aria-label="ตัวเลือกคำตอบ"></div>
+              </div>
+            </div>
+
+            <div id="mode-controls" class="mode-controls" aria-label="วิธีตอบ" hidden>
+              <button id="use-voice" type="button">เสียง / ปุ่มกด</button>
+              <button id="use-text" type="button">ข้อความ</button>
+            </div>
+
+            <div id="keypad" class="keypad" role="group" aria-label="ปุ่มกดโทรศัพท์">
+              <button type="button" data-key="1" disabled><strong>1</strong><span aria-hidden="true">&nbsp;</span></button>
+              <button type="button" data-key="2" disabled><strong>2</strong><span aria-hidden="true">ABC</span></button>
+              <button type="button" data-key="3" disabled><strong>3</strong><span aria-hidden="true">DEF</span></button>
+              <button type="button" data-key="4" disabled><strong>4</strong><span aria-hidden="true">GHI</span></button>
+              <button type="button" data-key="5" disabled><strong>5</strong><span aria-hidden="true">JKL</span></button>
+              <button type="button" data-key="6" disabled><strong>6</strong><span aria-hidden="true">MNO</span></button>
+              <button type="button" data-key="7" disabled><strong>7</strong><span aria-hidden="true">PQRS</span></button>
+              <button type="button" data-key="8" disabled><strong>8</strong><span aria-hidden="true">TUV</span></button>
+              <button type="button" data-key="9" aria-label="9 ฟังคำถามซ้ำ" disabled><strong>9</strong><span aria-hidden="true">ฟังซ้ำ</span></button>
+              <button type="button" data-key="*" disabled><strong>*</strong><span aria-hidden="true">&nbsp;</span></button>
+              <button type="button" data-key="0" aria-label="0 ขอเจ้าหน้าที่" disabled><strong>0</strong><span aria-hidden="true">ขอคนช่วย</span></button>
+              <button type="button" data-key="#" disabled><strong>#</strong><span aria-hidden="true">&nbsp;</span></button>
+            </div>
+
+            <div id="idle-actions" class="idle-actions">
+              <button type="button" class="call-button" data-start="voice"><span class="receiver" aria-hidden="true"></span> เริ่มสายจำลอง</button>
+              <button type="button" class="device-link" data-start="text">ลองตอบด้วยข้อความ</button>
+            </div>
+            <div id="active-actions" hidden>
+              <div id="sound" class="sound-controls" hidden>
+                <button type="button" id="speak" class="device-link">ฟังคำถาม</button>
+                <button type="button" id="mic" class="device-link">ตอบด้วยไมค์</button>
+                <button type="button" id="unclear" class="device-link" hidden>จำลองฟังไม่ชัด</button>
+              </div>
+              <p id="voice-message" class="hint" role="status" hidden></p>
+              <button id="restart" type="button" class="leave-button">วางสาย</button>
+            </div>
+            <p id="caller-error" class="warning" role="alert" hidden></p>
+          </div>
+        </div>
+        <p class="caller-caption">โทรจากหน้าเดโมด้วยข้อมูลสมมติ</p>
+      </article>
+
+      <div class="desk-stack">
+        <article class="panel desk" aria-labelledby="desk-heading">
+          <div class="panel-heading">
+            <div><h2 id="desk-heading">คิวเจ้าหน้าที่</h2><p>เรื่องที่ส่งมาจากโทรศัพท์จำลอง</p></div>
+            <span class="desk-icon" aria-hidden="true"><i></i></span>
+          </div>
+          <div class="stats" aria-label="จำนวนเคสตามสถานะ">
+            <div class="stat pending-stat"><span><i aria-hidden="true"></i> รอรับช่วง</span><strong id="pending-count">0</strong></div>
+            <div class="stat accepted-stat"><span><i aria-hidden="true"></i> กำลังดูแล</span><strong id="accepted-count">0</strong></div>
+            <div class="stat closed-stat"><span><i aria-hidden="true"></i> ปิดเคสแล้ว</span><strong id="closed-count">0</strong></div>
+          </div>
+          <p id="queue-error" class="warning" role="alert" hidden></p>
+          <div id="empty" class="empty">
+            <span class="empty-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div><p>ยังไม่มีเรื่องในคิว</p><small>ลองส่งเรื่องจากโทรศัพท์ เคสที่ได้จะขึ้นที่นี่</small></div>
+          </div>
+          <ul id="queue" class="queue" aria-label="รายการเคส"></ul>
+        </article>
+
+        <section class="panel scenario-panel" aria-labelledby="scenario-heading">
+          <div class="panel-heading">
+            <div><h2 id="scenario-heading">ลองจากเคสตัวอย่าง</h2><p>เลือกฉากแล้วเล่นต่อจากขั้นตอนสำคัญ</p></div>
+          </div>
+          <div class="scenario-list">
+            <button type="button" class="scenario" data-scenario="normal">
+              <span class="scenario-icon message-icon" aria-hidden="true"><i></i></span>
+              <span class="scenario-copy"><strong>สอบถามหน่วยบริการ</strong><small>ตอบผ่านข้อความแล้วส่งให้เจ้าหน้าที่</small></span>
+              <span class="scenario-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button type="button" class="scenario" data-scenario="unclear">
+              <span class="scenario-icon wave-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="scenario-copy"><strong>ระบบฟังไม่ชัด</strong><small>ลองเปลี่ยนวิธีตอบหรือขอให้คนช่วย</small></span>
+              <span class="scenario-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button type="button" class="scenario" data-scenario="emergency">
+              <span class="scenario-icon alert-icon" aria-hidden="true">!</span>
+              <span class="scenario-copy"><strong>แจ้งเหตุฉุกเฉินจำลอง</strong><small>ดูว่าระบบจบสายและแสดงทางออกอย่างไร</small></span>
+              <span class="scenario-arrow" aria-hidden="true">↗</span>
+            </button>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="guide" class="guide" aria-labelledby="guide-heading">
+      <h2 id="guide-heading">วิธีเล่น</h2>
+      <ol>
+        <li><strong>เริ่มสายจำลอง</strong><span>เลือกโทรหรือเริ่มจากเคสตัวอย่าง</span></li>
+        <li><strong>เลือกวิธีตอบ</strong><span>กดเลข พูดผ่านไมค์ หรือใช้ข้อความ</span></li>
+        <li><strong>ดูคิวเจ้าหน้าที่</strong><span>กดรับช่วง แล้วลองปิดเคส</span></li>
+      </ol>
+    </section>
+
+    <footer><span>CareCall AI</span><span>ต้นแบบสำหรับ InnoAct</span></footer>
+  </main>
+</body>
+</html>

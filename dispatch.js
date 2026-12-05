@@ -1,0 +1,563 @@
+'use strict';
+
+const find = (id) => document.getElementById(id);
+const {destinations, analyze, confirmation, dialChoices, examples} = globalThis.dispatchCore;
+const useServer = document.documentElement.dataset.transport === 'server';
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const AudioContextType = window.AudioContext || window.webkitAudioContext;
+const player = new Audio();
+const demoNumber = '100';
+const keypad = document.querySelectorAll('[data-dial]');
+const digitRows = ['123', '456', '789', '*0#'];
+const state = {stage: 'idle', route: null, source: null, landmark: '', heard: '', turn: 0, unclear: 0};
+const canRecord = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && AudioContextType);
+const hasLocalMic = useServer && canRecord
+  ? fetch('/api/dispatch-capabilities').then((response) => response.json())
+    .then((result) => result.local_transcription === true).catch(() => false)
+  : Promise.resolve(false);
+
+let audioContext;
+let browserMode = false;
+let micStream;
+let capture;
+let recognition;
+let callId = 0;
+let soundId = 0;
+let timer;
+let utterance;
+let automatic = false;
+let dialed = '';
+let connecting = false;
+
+const copy = {
+  idle: ['พร้อมโทร', 'โทรเข้ามาเล่าเหตุได้เลย', 'กดเริ่มสาย จากนั้นรอคำถามแล้วพูดตอบ'],
+  open: ['รอฟังเหตุ', 'เล่าได้เลยค่ะ เกิดอะไรขึ้น', 'บอกสั้น ๆ ว่าเกิดอะไรขึ้น ใช้เหตุสมมติเท่านั้น'],
+  review: ['ยืนยันปลายทาง', '', 'พูดว่า “ใช่” เพื่อไปต่อ หรือ “ไม่ใช่” เพื่อเล่าใหม่'],
+  location: ['จุดเกิดเหตุ', 'เหตุอยู่ใกล้จุดสังเกตอะไรคะ', 'บอกจุดสังเกตสมมติ หรือพูดว่า “ไม่ทราบ” ก็ได้'],
+  handoff: ['กำลังส่งสาย', 'กำลังจำลองการส่งสาย', 'กำลังส่งสรุปให้เจ้าหน้าที่ปลายทางจำลอง'],
+  connected: ['รับสายแล้ว', 'เจ้าหน้าที่จำลองรับช่วงแล้วค่ะ', 'เมื่อพร้อม กดวางสายเพื่อจบการทดลอง']
+};
+
+function interactive() {
+  return ['open', 'review', 'location'].includes(state.stage);
+}
+
+function activity(label, listening = false) {
+  const target = find('activity');
+  target.textContent = label;
+  target.dataset.listening = String(listening);
+}
+
+function message(text = '') {
+  const target = find('dispatch-error');
+  target.textContent = text;
+  target.hidden = !text;
+}
+
+function stopSound() {
+  soundId++;
+  player.onended = null;
+  player.pause();
+  window.speechSynthesis?.cancel();
+  utterance = undefined;
+}
+
+function playTones(pitches, duration, volume) {
+  if (!AudioContextType) return;
+  try {
+    audioContext ??= new AudioContextType();
+    audioContext.resume().catch(() => {});
+    const output = audioContext.createGain();
+    const start = audioContext.currentTime;
+    output.gain.setValueAtTime(0.001, start);
+    output.gain.linearRampToValueAtTime(volume, start + 0.015);
+    output.gain.setValueAtTime(volume, start + duration - 0.03);
+    output.gain.linearRampToValueAtTime(0, start + duration - 0.01);
+    output.connect(audioContext.destination);
+    for (const pitch of pitches) {
+      const oscillator = audioContext.createOscillator();
+      oscillator.frequency.value = pitch;
+      oscillator.connect(output);
+      oscillator.start(start);
+      oscillator.stop(start + duration);
+    }
+  } catch {
+    // The call can continue if the optional opening tone cannot play.
+  }
+}
+
+function startAudio() {
+  playTones([400, 450], 0.55, 0.03);
+}
+
+function updateDialpad() {
+  const idle = state.stage === 'idle';
+  find('dial-display').hidden = !idle;
+  find('in-call-display').hidden = idle;
+  find('dialed-number').textContent = dialed || demoNumber;
+  find('dialed-number').setAttribute('aria-label', 'หมายเลข ' + (dialed || demoNumber));
+  find('dial-hint').textContent = connecting ? 'กำลังโทรเข้า CareCall…' : 'กดเลข หรือกดปุ่มโทรได้เลย';
+  find('call-start').disabled = !idle || connecting;
+  find('call-end').disabled = idle && !connecting;
+  find('dial-clear').hidden = !idle;
+  find('dial-clear').disabled = !dialed || connecting;
+  find('listen-again').hidden = idle;
+  find('listen-again').disabled = !interactive();
+  const activeKeys = {open: '012349', review: '0129', location: '29'}[state.stage] || '';
+  for (const key of keypad) {
+    const digit = key.dataset.dial;
+    key.disabled = connecting || (idle ? !/\d/.test(digit) : !activeKeys.includes(digit));
+  }
+}
+
+function keypress(digit) {
+  if (connecting) return;
+  const row = digitRows.findIndex((keys) => keys.includes(digit));
+  if (row < 0) return;
+  if (state.stage === 'idle') {
+    if (!/\d/.test(digit) || dialed.length >= 8) return;
+    playTones([[697, 770, 852, 941][row], [1209, 1336, 1477][digitRows[row].indexOf(digit)]], 0.095, 0.022);
+    dialed += digit;
+    message();
+    updateDialpad();
+  } else if (digit === '9' && interactive()) {
+    replay();
+  } else if (state.stage === 'open' && dialChoices[digit]) {
+    selectRoute(dialChoices[digit]);
+  } else if (state.stage === 'review') {
+    if (digit === '1') go('location');
+    else if (digit === '2') reopen();
+    else if (digit === '0') selectRoute('human');
+  } else if (state.stage === 'location' && digit === '2') {
+    transfer('');
+  }
+}
+
+function say(clip, fallback, after, delay = 0) {
+  stopSound();
+  const current = soundId;
+  activity('CareCall กำลังพูด');
+  const finish = () => {
+    if (current === soundId) after?.();
+  };
+  const play = () => {
+    if (current !== soundId) return;
+    player.src = './dispatch-audio/' + clip + '.wav';
+    player.onended = finish;
+    player.play().catch(() => {
+      if (current !== soundId) return;
+      const synth = window.speechSynthesis;
+      const thai = synth?.getVoices().find((voice) => voice.lang.toLowerCase().startsWith('th'));
+      if (!thai) {
+        message('เปิดเสียงไม่ได้ อ่านคำถามบนหน้าจอแล้วตอบได้');
+        finish();
+        return;
+      }
+      utterance = new SpeechSynthesisUtterance(fallback);
+      utterance.voice = thai;
+      utterance.lang = 'th-TH';
+      utterance.onend = finish;
+      utterance.onerror = finish;
+      synth.speak(utterance);
+    });
+  };
+  if (delay) setTimeout(play, delay);
+  else play();
+}
+
+function playStage(delay = 0) {
+  if (state.stage === 'idle') return;
+  const turn = state.turn;
+  const done = () => {
+    if (turn !== state.turn) return;
+    if (state.stage === 'handoff') {
+      timer = setTimeout(() => { if (turn === state.turn) go('connected'); }, 250);
+    } else if (interactive() && automatic && state.unclear < 2) {
+      const cue = soundId;
+      setTimeout(() => { if (turn === state.turn && cue === soundId) listen(); }, 260);
+    } else {
+      activity(state.stage === 'connected' ? 'จบการสนทนา' : 'รอคำตอบ');
+    }
+  };
+  if (state.stage === 'review') {
+    say(state.route, find('call-prompt').textContent, done, delay);
+  } else {
+    say(state.stage, copy[state.stage][1], done, delay);
+  }
+}
+
+function makeButton(label, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'dispatch-choice';
+  button.textContent = label;
+  button.addEventListener('click', action);
+  return button;
+}
+
+function displayRoute() {
+  const summary = find('route-summary');
+  const label = document.createElement('p');
+  summary.replaceChildren();
+  if (!state.route) {
+    label.className = 'route-empty';
+    label.textContent = 'ปลายทางจะแสดงเมื่อเข้าใจเหตุแล้ว';
+    summary.append(label);
+  } else {
+    const {name, number} = destinations[state.route];
+    const heading = document.createElement('p');
+    heading.className = 'route-name';
+    heading.textContent = number ? name + ' · ' + number : name;
+    label.className = 'route-state';
+    label.textContent = {review: 'รอผู้โทรยืนยันปลายทาง', location: 'ยืนยันปลายทางแล้ว',
+      handoff: 'กำลังส่งสายไปปลายทางทดสอบ', connected: 'ปลายทางทดสอบรับสายแล้ว'}[state.stage];
+    const source = document.createElement('p');
+    source.className = 'route-state';
+    source.textContent = {model: 'โมเดลภาษาไทยเสนอ · กฎตรวจปลายทาง', rules: 'เลือกจากกฎรับแจ้งเหตุ',
+      guard: 'กฎส่งให้คนช่วยตรวจเหตุที่กำกวม', review: 'ข้อมูลยังไม่ชัด ขอให้เจ้าหน้าที่ช่วย'}[state.source] || '';
+    summary.append(heading, label, source);
+  }
+  find('location-detail').textContent = state.landmark || 'ยังไม่มีจุดสังเกต';
+}
+
+function render() {
+  const [status, title, hint] = copy[state.stage];
+  find('stage-label').textContent = status;
+  find('call-prompt').textContent = state.stage === 'review'
+    ? 'ขอทวนค่ะ ปลายทางคือ ' + destinations[state.route].name + ' ใช่ไหมคะ' : title;
+  find('call-notice').textContent = hint;
+  find('heard').hidden = !state.heard;
+  find('heard').textContent = state.heard ? 'ได้ยินว่า “' + state.heard + '”' : '';
+  updateDialpad();
+  find('manual-controls').hidden = !interactive();
+  const buttons = find('call-options');
+  buttons.replaceChildren();
+  if (state.stage === 'open') {
+    const labels = {'1': 'การแพทย์', '2': 'เหตุด่วน', '3': 'ไฟไหม้', '4': 'ปัญหาสังคม', '0': 'ขอคนช่วย'};
+    for (const key of ['1', '2', '3', '4', '0']) {
+      buttons.append(makeButton(key + ' ' + labels[key], () => selectRoute(dialChoices[key])));
+    }
+  } else if (state.stage === 'review') {
+    buttons.append(makeButton('1 ใช่ ไปต่อ', () => go('location')), makeButton('2 เล่าใหม่', reopen),
+      makeButton('0 ขอคนช่วย', () => selectRoute('human')));
+  } else if (state.stage === 'location') {
+    buttons.append(makeButton('2 ข้ามจุดสังเกต', () => transfer('')));
+  }
+  displayRoute();
+}
+
+function stopListening() {
+  if (capture) {
+    const active = capture;
+    capture = undefined;
+    clearInterval(active.monitor);
+    active.source.disconnect();
+    if (active.recorder.state === 'recording') active.recorder.stop();
+  }
+  if (recognition) {
+    const active = recognition;
+    recognition = undefined;
+    active.abort();
+  }
+}
+
+function releaseMic() {
+  stopListening();
+  micStream?.getTracks().forEach((track) => track.stop());
+  micStream = undefined;
+  browserMode = false;
+  automatic = false;
+}
+
+function go(stage, delay = 0) {
+  clearTimeout(timer);
+  stopListening();
+  stopSound();
+  state.turn++;
+  state.unclear = 0;
+  state.stage = stage;
+  find('typed-answer').value = '';
+  message();
+  render();
+  if (stage === 'idle') {
+    activity('ยังไม่ได้โทร');
+    return;
+  }
+  if (stage === 'handoff') releaseMic();
+  playStage(delay);
+}
+
+function reopen() {
+  state.route = null;
+  state.source = null;
+  state.landmark = '';
+  state.heard = '';
+  go('open');
+}
+
+function selectRoute(route, source = null) {
+  state.route = route;
+  state.source = source;
+  go('review');
+}
+
+function transfer(landmark) {
+  state.landmark = landmark;
+  state.heard = '';
+  go('handoff');
+}
+
+function retry(text) {
+  state.unclear++;
+  message(text);
+  if (state.unclear >= 2) {
+    activity('พักการฟัง');
+    say('pause', 'ยังได้ยินไม่ชัดค่ะ กดฟังคำถามอีกครั้งเพื่อเริ่มฟังใหม่', () => activity('พักการฟัง'));
+    return;
+  }
+  say('retry', 'ยังฟังไม่ชัดค่ะ ลองพูดอีกครั้งได้เลยนะคะ', () => {
+    if (automatic && interactive()) listen();
+    else activity('รอคำตอบ');
+  });
+}
+
+function receive(text) {
+  text = text.trim().slice(0, 180);
+  if (!text) {
+    retry('ยังฟังไม่ชัด ลองพูดอีกครั้ง');
+    return;
+  }
+  if (state.stage === 'open') {
+    state.heard = text;
+    const decision = analyze(text);
+    selectRoute(decision.route, decision.source);
+  } else if (state.stage === 'review') {
+    const result = confirmation(text);
+    if (result === 'yes') go('location');
+    else if (result === 'no') reopen();
+    else retry('ยังไม่แน่ใจ ลองพูดว่า “ใช่” หรือ “ไม่ใช่”');
+  } else if (state.stage === 'location') {
+    const skip = /^(?:ไม่ทราบ|ไม่รู้|ไม่มี|ข้าม)(?:ตำแหน่ง|จุดสังเกต|ครับ|ค่ะ|คะ|จ้ะ|จ้า)*$/u.test(text.replace(/\s+/gu, ''));
+    transfer(skip ? '' : text);
+  }
+}
+
+function watchSilence(active, analyser) {
+  const samples = new Float32Array(analyser.fftSize);
+  const started = performance.now();
+  let lastVoice = 0;
+  let loudFrames = 0;
+  return setInterval(() => {
+    if (capture !== active || active.recorder.state !== 'recording') return;
+    const time = performance.now();
+    analyser.getFloatTimeDomainData(samples);
+    let total = 0;
+    for (const sample of samples) total += sample * sample;
+    if (Math.sqrt(total / samples.length) >= 0.011) {
+      if (++loudFrames >= 2) {
+        lastVoice = time;
+        active.detectedVoice = true;
+      }
+    } else {
+      loudFrames = 0;
+    }
+    const noSpeech = !lastVoice && time - started >= 10000;
+    const endOfSpeech = lastVoice && time - lastVoice >= 1250;
+    if (noSpeech || endOfSpeech || time - started >= 14900) active.recorder.stop();
+  }, 75);
+}
+
+function listenLocal() {
+  const turn = state.turn;
+  const chunks = [];
+  try {
+    const source = audioContext.createMediaStreamSource(micStream);
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+    const recorder = new MediaRecorder(micStream);
+    const active = {recorder, source, detectedVoice: false, monitor: null};
+    capture = active;
+    source.connect(analyser);
+    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    recorder.onstop = async () => {
+      clearInterval(active.monitor);
+      source.disconnect();
+      if (capture !== active || turn !== state.turn) return;
+      capture = undefined;
+      if (!active.detectedVoice || chunks.length === 0) {
+        receive('');
+        return;
+      }
+      activity('กำลังถอดเสียง');
+      try {
+        const audio = new Blob(chunks, {type: recorder.mimeType || 'audio/webm'});
+        const response = await fetch('/api/dispatch-transcribe', {
+          method: 'POST', headers: {'X-CareCall-Turn': state.stage}, body: audio
+        });
+        const result = await response.json();
+        if (turn !== state.turn) return;
+        if (!response.ok) throw Error(result.error);
+        receive(result.text);
+      } catch (error) {
+        if (turn !== state.turn) return;
+        activity('พักการฟัง');
+        message(error.message || 'ถอดเสียงไม่ได้ ลองฟังคำถามอีกครั้งหรือพิมพ์ตอบ');
+      }
+    };
+    recorder.start();
+    active.monitor = watchSilence(active, analyser);
+    activity('กำลังฟัง พูดได้เลย', true);
+  } catch {
+    releaseMic();
+    activity('รอคำตอบ');
+    message('เปิดการบันทึกเสียงไม่สำเร็จ ใช้ปุ่มหรือพิมพ์ตอบได้');
+  }
+}
+
+function listenBrowser() {
+  const active = new Recognition();
+  recognition = active;
+  active.lang = 'th-TH';
+  active.interimResults = false;
+  active.onresult = (event) => {
+    if (recognition !== active) return;
+    recognition = undefined;
+    const result = event.results[0][0];
+    receive(result.confidence >= 0.4 ? result.transcript : '');
+  };
+  active.onerror = (event) => {
+    if (recognition !== active) return;
+    recognition = undefined;
+    if (event.error === 'no-speech') receive('');
+    else {
+      releaseMic();
+      activity('รอคำตอบ');
+      message('เบราว์เซอร์ถอดเสียงไม่สำเร็จ ใช้ปุ่มหรือพิมพ์ตอบได้');
+    }
+  };
+  active.onend = () => {
+    if (recognition !== active) return;
+    recognition = undefined;
+    receive('');
+  };
+  try {
+    active.start();
+    activity('กำลังฟัง พูดได้เลย', true);
+  } catch {
+    releaseMic();
+    activity('รอคำตอบ');
+    message('เริ่มไมค์ไม่ได้ ใช้ปุ่มหรือพิมพ์ตอบได้');
+  }
+}
+
+function listen() {
+  if (!automatic || !interactive() || capture || recognition) return;
+  if (micStream) listenLocal();
+  else if (browserMode) listenBrowser();
+}
+
+async function startCall(example = '') {
+  if (!example && (connecting || state.stage !== 'idle')) return;
+  if (!example && dialed && dialed !== demoNumber) {
+    message('เดโมใช้เบอร์ 100 เท่านั้น ลบเลขแล้วลองใหม่ได้');
+    return;
+  }
+  const id = ++callId;
+  state.turn++;
+  clearTimeout(timer);
+  releaseMic();
+  stopSound();
+  startAudio();
+  connecting = true;
+  updateDialpad();
+  message();
+  activity('กำลังเปิดไมค์');
+  let permissionError = false;
+  try {
+    if (await hasLocalMic) {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: {
+        echoCancellation: true, noiseSuppression: true, autoGainControl: true
+      }});
+      if (id !== callId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      micStream = stream;
+      automatic = true;
+    } else if (id === callId && Recognition) {
+      browserMode = true;
+      automatic = true;
+    }
+  } catch {
+    permissionError = true;
+  } finally {
+    if (id === callId) connecting = false;
+  }
+  if (id !== callId) return;
+  const decision = example ? analyze(example) : null;
+  state.route = decision?.route ?? null;
+  state.source = decision?.source ?? null;
+  state.landmark = '';
+  state.heard = example;
+  go(example ? 'review' : 'open', 620);
+  if (permissionError) message('ยังไม่ได้อนุญาตไมค์ วางสายแล้วเริ่มใหม่ หรือใช้ปุ่มและข้อความ');
+  else if (!automatic) message('เครื่องนี้ไม่มีการถอดเสียง ใช้ปุ่มหรือพิมพ์ตอบได้');
+  else if (browserMode) message('เบราว์เซอร์อาจส่งเสียงไปประมวลผล ใช้เฉพาะข้อมูลสมมติ');
+}
+
+function replay() {
+  if (!interactive()) return;
+  stopListening();
+  state.turn++;
+  state.unclear = 0;
+  playStage();
+}
+
+function fillExamples() {
+  for (const [label, text] of examples) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'example-card';
+    const title = document.createElement('strong');
+    title.textContent = 'ลองเคส ' + label;
+    const description = document.createElement('small');
+    description.textContent = '“' + text + '”';
+    button.append(title, description);
+    button.addEventListener('click', () => {
+      startCall(text);
+      find('call-title').scrollIntoView({block: 'start'});
+    });
+    find('dispatch-examples').append(button);
+  }
+}
+
+find('call-start').addEventListener('click', () => startCall());
+find('listen-again').addEventListener('click', replay);
+find('dial-clear').addEventListener('click', () => {
+  dialed = dialed.slice(0, -1);
+  message();
+  updateDialpad();
+});
+for (const key of keypad) key.addEventListener('click', () => keypress(key.dataset.dial));
+find('call-end').addEventListener('click', () => {
+  callId++;
+  connecting = false;
+  dialed = '';
+  releaseMic();
+  state.route = null;
+  state.source = null;
+  state.landmark = '';
+  state.heard = '';
+  go('idle');
+  find('call-start').focus();
+});
+find('text-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  stopListening();
+  stopSound();
+  state.turn++;
+  receive(find('typed-answer').value);
+});
+window.addEventListener('pagehide', releaseMic);
+fillExamples();
+render();
